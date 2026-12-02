@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>물길</title>
+<meta name="description" content="산맥 위에 샘을 놓으면 물이 골짜기를 따라 흐르는 시뮬레이션">
+<meta name="theme-color" content="#040a18">
+<style>
+  html, body { margin: 0; height: 100%; background: #040a18; overflow: hidden; touch-action: none;
+    font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; color: #cfe6ff; }
+  #stage, canvas { position: fixed; inset: 0; display: block; }
+  #title { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 18px; font-size: 20px;
+    letter-spacing: 0.3em; font-weight: 600; color: #e6f4ff; pointer-events: none; }
+  #hint { position: fixed; top: max(48px, calc(env(safe-area-inset-top) + 34px)); left: 18px; right: 18px;
+    font-size: 13px; color: #8fb6e6; pointer-events: none; transition: opacity 0.8s; }
+  #hint.gone { opacity: 0; }
+  #bar { position: fixed; left: 0; right: 0; bottom: max(14px, env(safe-area-inset-bottom));
+    display: flex; gap: 8px; justify-content: center; padding: 0 12px; }
+  #bar button { flex: 0 1 92px; padding: 10px 0; border-radius: 22px; border: 1px solid #2c4f86;
+    background: rgba(8, 20, 46, 0.78); color: #9cc0ee; font: inherit; font-size: 14px; cursor: pointer;
+    -webkit-tap-highlight-color: transparent; }
+  #bar button.on { background: rgba(60, 140, 230, 0.35); border-color: #7cc4ff; color: #eaf6ff; }
+  #bar button:active { transform: scale(0.96); }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./mg-c9b11bf/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-c9b11bf/vendor/OrbitControls.js" } }
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="title">물길</div>
+<div id="hint">땅을 톡 누르면 샘이 생겨요 · 샘을 다시 누르면 사라져요 · 끌어서 돌리기</div>
+<div id="bar">
+  <button id="rain">비</button>
+  <button id="erosion" class="on">침식</button>
+  <button id="drain">물 빼기</button>
+  <button id="regen">새 지형</button>
+</div>
+<script type="module" src="./mg-c9b11bf/src/main.js"></script>
+</body>
+</html>
