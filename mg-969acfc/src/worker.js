@@ -137,6 +137,9 @@ function snapshot() {
     year: world.year, season: world.seasonName,
     clouds: world.clouds.map((c) => [c.x, c.y, c.r, c.power]),
     springs: world.springs.map((s) => [s.x, s.y]),
+    villages: world.villages.list.map((v) => [v.id, v.x, v.y, Math.round(v.pop), v.ruinSince ? 1 : 0]),
+    people: world.villages.people,
+    alive: world.villages.alive,
   };
   const transfer = [b.surf.buffer, b.vis.buffer, b.spd.buffer, b.nor.buffer];
   // The ground changes slowly: send it about twice a second when it has changed.

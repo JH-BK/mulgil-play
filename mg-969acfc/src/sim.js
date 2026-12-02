@@ -1,3 +1,5 @@
+import { Villages } from './villages.js';
+
 // Terrain and water on a square grid. No DOM, so it runs in the browser and in Node.
 //
 // Heights are in cell units: one cell is 1 wide, a peak is about HEIGHT tall on the reference
@@ -233,6 +235,11 @@ export class World {
     this.fT = new Float32Array(n); this.fB = new Float32Array(n);
     this.U = new Float32Array(n); this.V = new Float32Array(n); // velocity, cells per second
     this.dH = new Float32Array(n);  // scratch for soil slides and groundwater flow
+    // Long-term records the villages read (see records()).
+    this.QY = new Float32Array(n);  // flow averaged over about three years
+    this.WY = new Float32Array(n);  // depth averaged over about a year
+    this.FY = new Float32Array(n);  // share of time under deep water, over about five years
+    this.YEAR = YEAR;
     this.springs = [];
     this.clouds = [];
     this.erosion = true;
@@ -263,6 +270,7 @@ export class World {
     this.talusWet = 0.55;     // ...and under water, where banks give way much sooner
     this.weathering = 0.06;   // soil made from bedrock per year where the rock is bare
     this.cloudRate = 0.035;   // rain depth per second under the middle of a cloud
+    this.villages = new Villages(this);
     this.gwFlow = 0.04;       // how easily groundwater moves through soil (per second per unit of slope)
     this.infiltration = 0.012; // depth per second that soaks into soil (thin films vanish, rivers stay)
   }
@@ -373,6 +381,9 @@ export class World {
       if (this.steps % 4 === 0) this.slide();
     }
     if (this.steps % 4 === 2) this.groundwater(dt * 4);
+    if (this.steps % 4 === 3) this.records(dt * 4);
+    this.villages.watch();
+    this.villages.tick();
     // 5. Evaporation (faster in summer) and soaking into the soil.
     const ev = 1 - this.evaporation * (0.6 + 0.8 * Math.sin(Math.PI * this.seasonPhase)) * dt;
     const D = this.D, GW = this.GW, inf = this.infiltration * dt;
@@ -452,6 +463,20 @@ export class World {
     }
     S.set(S2);
     if (changed) this.terrainDirty = true;
+  }
+
+  // Slow averages of the water: where it reliably flows, where it stands, how often it floods.
+  // Recorded from the start, so the first years already count; villages wait a few years anyway.
+  records(dt) {
+    const { W, U, V, QY, WY, FY } = this;
+    const a = dt / YEAR, a3 = dt / (YEAR * 3), b = dt / (YEAR * 5);
+    for (let i = 0; i < W.length; i++) {
+      const w = W[i];
+      if (w === 0 && QY[i] === 0 && WY[i] === 0 && FY[i] === 0) continue;
+      QY[i] += ((w > 0 ? w * Math.hypot(U[i], V[i]) : 0) - QY[i]) * a3;
+      WY[i] += (w - WY[i]) * a;
+      FY[i] += ((w > 0.5 ? 1 : 0) - FY[i]) * b;
+    }
   }
 
   // Groundwater creeps downhill through the soil, far slower than surface water. Its level is the
@@ -541,7 +566,7 @@ export class World {
       soil += this.D[i];
       const sp = Math.hypot(this.U[i], this.V[i]); if (w > 0.1 && sp > maxV) maxV = sp;
     }
-    return { year: this.year, season: this.seasonName, clouds: this.clouds.length, vol: Math.round(vol), wet, maxW: +maxW.toFixed(2), maxV: +maxV.toFixed(1), soil: Math.round(soil), bad };
+    return { year: this.year, season: this.seasonName, villages: this.villages.alive, people: this.villages.people, clouds: this.clouds.length, vol: Math.round(vol), wet, maxW: +maxW.toFixed(2), maxV: +maxV.toFixed(1), soil: Math.round(soil), bad };
   }
 
   // Spring spots for demos: high cells, spread apart.

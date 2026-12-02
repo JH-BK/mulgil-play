@@ -163,6 +163,110 @@ function drawClouds(cs) {
   });
 }
 
+// ---- villages: warm lights on the blue ground ----
+// Each village is a cluster of small lights (more lights for more people) with a soft glow at its
+// centre; roads are faint lines to the nearest neighbouring village. Ruins are a few dim grey dots.
+const lightMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uScale: { value: 1 }, uTime: { value: 0 } },
+  vertexShader: `
+    attribute float aSize; attribute vec3 aColor; attribute float aSeed;
+    uniform float uScale, uTime;
+    varying vec3 vColor;
+    void main() {
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      float flicker = 0.85 + 0.15 * sin(uTime * (1.5 + aSeed * 2.0) + aSeed * 40.0);
+      vColor = aColor * flicker;
+      gl_PointSize = aSize * uScale / -mv.z;
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    varying vec3 vColor;
+    void main() {
+      float d = length(gl_PointCoord - 0.5) * 2.0;
+      float a = exp(-d * d * 3.5);
+      if (a < 0.02) discard;
+      gl_FragColor = vec4(vColor * a, a);
+    }`,
+});
+const lightGeo = new THREE.BufferGeometry();
+const lights = new THREE.Points(lightGeo, lightMat);
+lights.renderOrder = 3;
+lights.frustumCulled = false;
+const roadMat = new THREE.LineBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending, depthWrite: false });
+const roads = new THREE.LineSegments(new THREE.BufferGeometry(), roadMat);
+roads.renderOrder = 2;
+roads.frustumCulled = false;
+scene.add(roads, lights);
+let villagesKey = '';
+
+function hash(a, b) { // small deterministic random in 0..1
+  let h = Math.imul(a * 374761393 + b * 668265263, 1274126177) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1103515245) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function drawVillages(list) {
+  const key = list.map((v) => v.join(',')).join(';');
+  if (key === villagesKey) return;
+  villagesKey = key;
+  const c = (N - 1) / 2, k = N / 192;
+  const pos = [], size = [], col = [], seed = [];
+  const ground = (x, y) => groundH[Math.min(N - 1, Math.max(0, Math.round(y))) * N + Math.min(N - 1, Math.max(0, Math.round(x)))];
+  for (const [id, x, y, pop, ruin] of list) {
+    if (ruin) {
+      for (let j = 0; j < 3; j++) {
+        const a = hash(id, j) * 6.283, r = hash(id, j + 50) * 1.5 * k;
+        const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+        pos.push(px - c, ground(px, py) + 0.3, py - c); size.push(2.2); col.push(0.35, 0.42, 0.55); seed.push(hash(id, j + 9));
+      }
+      continue;
+    }
+    // centre glow
+    pos.push(x - c, ground(x, y) + 0.6, y - c);
+    size.push((4 + Math.sqrt(pop) * 1.1) * k); col.push(0.32, 0.15, 0.04); seed.push(hash(id, 99));
+    // houses
+    const n = Math.max(2, Math.min(36, Math.round(pop / 4)));
+    const R = (1 + Math.sqrt(pop) * 0.3) * k;
+    for (let j = 0; j < n; j++) {
+      const a = hash(id, j) * 6.283, r = Math.sqrt(hash(id, j + 100)) * R;
+      const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+      pos.push(px - c, ground(px, py) + 0.35, py - c);
+      size.push((2.4 + hash(id, j + 200) * 1.6) * k);
+      const warm = hash(id, j + 300);
+      col.push(1.0, 0.62 + warm * 0.2, 0.25 + warm * 0.15);
+      seed.push(hash(id, j + 400));
+    }
+  }
+  lightGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  lightGeo.setAttribute('aSize', new THREE.Float32BufferAttribute(size, 1));
+  lightGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
+  lightGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
+  // roads: each living village to its nearest living neighbour within reach, draped on the ground
+  const alive = list.filter((v) => !v[4]);
+  const seg = [], done = new Set();
+  for (const v of alive) {
+    let best = null, bd = 30 * k;
+    for (const u of alive) {
+      if (u === v) continue;
+      const d = Math.hypot(u[1] - v[1], u[2] - v[2]);
+      if (d < bd) { bd = d; best = u; }
+    }
+    if (!best) continue;
+    const id = v[0] < best[0] ? `${v[0]}-${best[0]}` : `${best[0]}-${v[0]}`;
+    if (done.has(id)) continue;
+    done.add(id);
+    const steps = Math.ceil(bd);
+    let px = v[1], py = v[2];
+    for (let t = 1; t <= steps; t++) {
+      const nx = v[1] + (best[1] - v[1]) * t / steps, ny = v[2] + (best[2] - v[2]) * t / steps;
+      seg.push(px - c, ground(px, py) + 0.25, py - c, nx - c, ground(nx, ny) + 0.25, ny - c);
+      px = nx; py = ny;
+    }
+  }
+  roads.geometry.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+}
+
 // ---- simulation worker ----
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 let groundH = new Float32Array(N * N); // latest ground heights, for tapping
@@ -190,7 +294,8 @@ function useSnapshot(m) {
   for (const k of ['position', 'normal', 'aW', 'aS']) waterGeo.attributes[k].needsUpdate = true;
   if (m.terrain) useTerrain(m.terrain);
   drawClouds(m.clouds);
-  ui.clock.textContent = `${m.year}년 · ${m.season}`;
+  drawVillages(m.villages);
+  ui.clock.textContent = m.alive ? `${m.year}년 · ${m.season} · 마을 ${m.alive}곳 ${m.people}명` : `${m.year}년 · ${m.season}`;
   const key = m.springs.join(';');
   if (key !== springsKey) { springsKey = key; rebuildSprings(m.springs); }
   // hand the buffers back so the worker can reuse them, and ask for the next picture
@@ -274,6 +379,8 @@ function tapAt(cx, cy) {
 function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h);
+  // point sizes are in world units: scale by the drawing height so they match the ground
+  lightMat.uniforms.uScale.value = h * dpr / (2 * Math.tan(THREE.MathUtils.degToRad(42 / 2)));
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
@@ -319,6 +426,7 @@ renderer.setAnimationLoop((now) => {
   if (pending) { const m = pending; pending = null; useSnapshot(m); }
   const t1 = performance.now();
   waterMat.uniforms.uTime.value = now / 1000;
+  lightMat.uniforms.uTime.value = now / 1000;
   const pulse = 1 + 0.35 * Math.sin(now / 300);
   springGroup.children.forEach((m, i) => {
     if (i % 2) { m.scale.setScalar(pulse); m.material.opacity = 1.3 - pulse * 0.7; }
