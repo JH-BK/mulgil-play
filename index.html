@@ -12,6 +12,8 @@
   #stage, canvas { position: fixed; inset: 0; display: block; }
   #title { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 18px; font-size: 20px;
     letter-spacing: 0.3em; font-weight: 600; color: #e6f4ff; pointer-events: none; }
+  #clock { position: fixed; top: max(16px, env(safe-area-inset-top)); right: 18px; font-size: 15px;
+    color: #a9cdf5; letter-spacing: 0.08em; pointer-events: none; font-variant-numeric: tabular-nums; }
   #hint { position: fixed; top: max(48px, calc(env(safe-area-inset-top) + 34px)); left: 18px; right: 18px;
     font-size: 13px; color: #8fb6e6; pointer-events: none; transition: opacity 0.8s; }
   #hint.gone { opacity: 0; }
@@ -22,22 +24,21 @@
     -webkit-tap-highlight-color: transparent; }
   #bar button.on { background: rgba(60, 140, 230, 0.35); border-color: #7cc4ff; color: #eaf6ff; }
   #bar button:active { transform: scale(0.96); }
-  body.clean #title, body.clean #hint, body.clean #bar { display: none; }
+  body.clean #title, body.clean #hint, body.clean #bar, body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-37fed65/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-37fed65/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-8ac2b22/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-8ac2b22/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
 <div id="stage"></div>
 <div id="title">이름 미정</div>
+<div id="clock"></div>
 <div id="hint">땅을 톡 누르면 샘이 생겨요 · 샘을 다시 누르면 사라져요 · 끌어서 돌리기</div>
 <div id="bar">
-  <button id="rain">비</button>
-  <button id="erosion" class="on">침식</button>
-  <button id="drain">물 빼기</button>
+  <button id="fast">빠르게</button>
   <button id="regen">새 지형</button>
 </div>
-<script type="module" src="./mg-37fed65/src/main.js"></script>
+<script type="module" src="./mg-8ac2b22/src/main.js"></script>
 </body>
 </html>

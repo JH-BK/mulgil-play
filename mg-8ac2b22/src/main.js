@@ -1,14 +1,17 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { World, HEIGHT } from './sim.js';
+import { peakHeight } from './sim.js';
 
 const params = new URLSearchParams(location.search);
-const N = +(params.get('n') || 192);
+// Phones get a coarser grid (about half the work per step); the map keeps the same shape.
+const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900;
+const N = +(params.get('n') || (phone ? 144 : 192));
+const TOP = peakHeight(N);
 let seed = +(params.get('seed') || Math.floor(Math.random() * 1e6));
-const DT = 0.05, SUBSTEPS = 4;
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: params.has('shot') });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const dpr = Math.min(devicePixelRatio, phone ? 1.5 : 2);
+const renderer = new THREE.WebGLRenderer({ antialias: dpr < 2, preserveDrawingBuffer: params.has('shot') });
+renderer.setPixelRatio(dpr);
 document.getElementById('stage').appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x040a18);
@@ -18,7 +21,7 @@ controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI * 0.47;
 controls.minDistance = N * 0.25;
 controls.maxDistance = N * 5;
-controls.target.set(0, HEIGHT * 0.25, 0);
+controls.target.set(0, TOP * 0.25, 0);
 
 // One vertex per cell; cell (x, y) sits at world (x - c, height, y - c).
 function gridGeometry() {
@@ -41,31 +44,28 @@ function gridGeometry() {
   return g;
 }
 
-// Normals straight from the height grid (central differences); cheaper than three's general version.
-function writeNormals(nor, h) {
-  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    const i = y * N + x;
-    const gx = h(x < N - 1 ? i + 1 : i) - h(x > 0 ? i - 1 : i);
-    const gy = h(y < N - 1 ? i + N : i) - h(y > 0 ? i - N : i);
-    const l = Math.hypot(gx, 2, gy);
-    nor[i * 3] = -gx / l; nor[i * 3 + 1] = 2 / l; nor[i * 3 + 2] = -gy / l;
-  }
-}
-
 const LIGHT = new THREE.Vector3(-0.55, 0.7, -0.45).normalize();
 
 const terrainMat = new THREE.ShaderMaterial({
-  uniforms: { uMaxH: { value: HEIGHT }, uContour: { value: 2.5 }, uLight: { value: LIGHT } },
+  uniforms: { uMaxH: { value: TOP }, uContour: { value: 2.5 * N / 192 }, uLight: { value: LIGHT } },
   vertexShader: `
-    varying float vH; varying vec3 vN;
-    void main() { vH = position.y; vN = normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    attribute float aSoil; attribute float aFert;
+    varying float vH, vSoil, vFert; varying vec3 vN;
+    void main() {
+      vH = position.y; vN = normal; vSoil = aSoil; vFert = aFert;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
   fragmentShader: `
     uniform float uMaxH, uContour; uniform vec3 uLight;
-    varying float vH; varying vec3 vN;
+    varying float vH, vSoil, vFert; varying vec3 vN;
     void main() {
       float t = clamp(vH / uMaxH, 0.0, 1.0);
       vec3 low = vec3(0.03, 0.07, 0.18), mid = vec3(0.09, 0.27, 0.58), high = vec3(0.72, 0.83, 0.98);
       vec3 col = t < 0.6 ? mix(low, mid, t / 0.6) : mix(mid, high, pow((t - 0.6) / 0.4, 1.3));
+      // Bare rock is a paler slate; fresh flood silt (fertile ground) leans teal.
+      float rock = 1.0 - smoothstep(0.05, 0.6, vSoil);
+      col = mix(col, vec3(0.42, 0.50, 0.66) * (0.5 + t), rock * 0.45);
+      col = mix(col, vec3(0.10, 0.52, 0.55), smoothstep(0.0, 1.5, vFert) * 0.6);
       float d = max(dot(normalize(vN), uLight), 0.0);
       col *= 0.35 + 0.85 * d;
       float c = vH / uContour;
@@ -92,7 +92,7 @@ const waterMat = new THREE.ShaderMaterial({
     uniform vec3 uLight; uniform float uTime;
     varying float vW, vS; varying vec3 vN, vView, vPos;
     void main() {
-      if (vW < 0.07) discard;
+      if (vW < 0.07) discard;  // the edge follows the smoothly interpolated value, not the triangles
       vec3 n = normalize(vN);
       float depth = smoothstep(0.03, 1.2, vW);
       float fast = clamp(vS / 9.0, 0.0, 1.0);
@@ -107,6 +107,8 @@ const waterMat = new THREE.ShaderMaterial({
 });
 
 const terrainGeo = gridGeometry();
+terrainGeo.setAttribute('aSoil', new THREE.BufferAttribute(new Float32Array(N * N), 1).setUsage(THREE.DynamicDrawUsage));
+terrainGeo.setAttribute('aFert', new THREE.BufferAttribute(new Float32Array(N * N), 1).setUsage(THREE.DynamicDrawUsage));
 const waterGeo = gridGeometry();
 waterGeo.setAttribute('aW', new THREE.BufferAttribute(new Float32Array(N * N), 1).setUsage(THREE.DynamicDrawUsage));
 waterGeo.setAttribute('aS', new THREE.BufferAttribute(new Float32Array(N * N), 1).setUsage(THREE.DynamicDrawUsage));
@@ -126,70 +128,117 @@ scene.add(springGroup);
 const springMat = new THREE.MeshBasicMaterial({ color: 0xe8fbff });
 const ringMat = new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, side: THREE.DoubleSide });
 
-let world;
+// Clouds: soft discs floating over the map, drawn from the model's cloud list each frame.
+const cloudTex = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0.55)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+})();
+const cloudGroup = new THREE.Group();
+scene.add(cloudGroup);
+const cloudGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+function drawClouds(cs) {
+  const c = (N - 1) / 2;
+  while (cloudGroup.children.length < cs.length) {
+    cloudGroup.add(new THREE.Mesh(cloudGeo, new THREE.MeshBasicMaterial({
+      map: cloudTex, transparent: true, depthWrite: false, color: 0xdfeeff })));
+  }
+  cloudGroup.children.forEach((m, k) => {
+    const cl = cs[k];
+    m.visible = !!cl;
+    if (!cl) return;
+    const [x, y, r, power] = cl;
+    m.position.set(x - c, TOP + 14 * N / 192, y - c);
+    m.scale.setScalar(r * 1.25);
+    // fade in and out at the map edge so clouds do not pop
+    const edge = Math.min(x, y, N - x, N - y);
+    m.material.opacity = 0.22 * Math.min(1, power) * Math.max(0, Math.min(1, (edge + r) / r));
+  });
+}
 
-function uploadTerrain() {
-  const pos = terrainGeo.attributes.position.array, H = world.H;
-  for (let i = 0; i < N * N; i++) pos[i * 3 + 1] = H[i];
-  writeNormals(terrainGeo.attributes.normal.array, (i) => H[i]);
-  terrainGeo.attributes.position.needsUpdate = true;
-  terrainGeo.attributes.normal.needsUpdate = true;
+// ---- simulation worker ----
+const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+let groundH = new Float32Array(N * N); // latest ground heights, for tapping
+let pending = null;                     // newest snapshot not yet drawn
+let springsKey = '';
+
+function useTerrain(t) {
+  groundH = t.H;
+  const pos = terrainGeo.attributes.position.array;
+  for (let i = 0; i < N * N; i++) pos[i * 3 + 1] = t.H[i];
+  terrainGeo.attributes.normal.array.set(t.nor);
+  terrainGeo.attributes.aSoil.array.set(t.D);
+  terrainGeo.attributes.aFert.array.set(t.F);
+  for (const k of ['position', 'normal', 'aSoil', 'aFert']) terrainGeo.attributes[k].needsUpdate = true;
   terrainGeo.computeBoundingSphere();
 }
 
-function uploadWater() {
-  const pos = waterGeo.attributes.position.array, aW = waterGeo.attributes.aW.array, aS = waterGeo.attributes.aS.array;
-  const { H, W, U, V } = world;
-  for (let i = 0; i < N * N; i++) {
-    const w = W[i];
-    // Dry cells sink just under the ground, so the shoreline is where water meets terrain.
-    pos[i * 3 + 1] = w > 0.03 ? H[i] + w : H[i] - 0.4;
-    aW[i] = w;
-    aS[i] = w > 0.03 ? Math.hypot(U[i], V[i]) : 0;
-  }
-  writeNormals(waterGeo.attributes.normal.array, (i) => H[i] + W[i]);
+function useSnapshot(m) {
+  const b = m.b;
+  const pos = waterGeo.attributes.position.array;
+  for (let i = 0; i < N * N; i++) pos[i * 3 + 1] = b.surf[i];
+  waterGeo.attributes.normal.array.set(b.nor);
+  waterGeo.attributes.aW.array.set(b.vis);
+  waterGeo.attributes.aS.array.set(b.spd);
   for (const k of ['position', 'normal', 'aW', 'aS']) waterGeo.attributes[k].needsUpdate = true;
+  if (m.terrain) useTerrain(m.terrain);
+  drawClouds(m.clouds);
+  ui.clock.textContent = `${m.year}년 · ${m.season}`;
+  const key = m.springs.join(';');
+  if (key !== springsKey) { springsKey = key; rebuildSprings(m.springs); }
+  // hand the buffers back so the worker can reuse them, and ask for the next picture
+  worker.postMessage({ type: 'want', b }, [b.surf.buffer, b.vis.buffer, b.spd.buffer, b.nor.buffer]);
 }
 
-function rebuildSprings() {
+worker.onmessage = (e) => {
+  const m = e.data;
+  if (m.type === 'world') {
+    seed = m.seed;
+    useTerrain(m.terrain);
+    const u = new URL(location.href);
+    u.searchParams.set('seed', seed);
+    history.replaceState(null, '', u);
+  } else if (m.type === 'terrain') useTerrain(m.terrain);
+  else if (m.type === 'progress') ui.clock.textContent = `${m.year}년까지 계산 중`;
+  else if (m.type === 'snap') {
+    if (pending) worker.postMessage({ type: 'want', b: pending.b }); // drop an undrawn picture
+    pending = m;
+  }
+};
+
+function rebuildSprings(list) {
   springGroup.clear();
   const c = (N - 1) / 2;
-  for (const s of world.springs) {
-    const h = world.H[s.y * N + s.x];
+  for (const [x, y] of list) {
+    const h = groundH[y * N + x];
     const dot = new THREE.Mesh(new THREE.SphereGeometry(1.6, 16, 12), springMat);
-    dot.position.set(s.x - c, h + 1.4, s.y - c);
+    dot.position.set(x - c, h + 1.4, y - c);
     const ring = new THREE.Mesh(new THREE.RingGeometry(2.4, 3.1, 32), ringMat.clone());
     ring.rotation.x = -Math.PI / 2;
-    ring.position.set(s.x - c, h + 0.3, s.y - c);
+    ring.position.set(x - c, h + 0.3, y - c);
     springGroup.add(dot, ring);
   }
 }
 
-function newWorld(s) {
-  seed = s;
-  world = new World(N, seed);
-  world.rain = ui.rain.classList.contains('on');
-  world.erosion = ui.erosion.classList.contains('on');
-  uploadTerrain();
-  uploadWater();
-  rebuildSprings();
-  const u = new URL(location.href);
-  u.searchParams.set('seed', seed);
-  history.replaceState(null, '', u);
-}
-
 // ---- UI ----
 const ui = {
-  rain: document.getElementById('rain'),
-  erosion: document.getElementById('erosion'),
-  drain: document.getElementById('drain'),
+  fast: document.getElementById('fast'),
   regen: document.getElementById('regen'),
+  clock: document.getElementById('clock'),
   hint: document.getElementById('hint'),
 };
-ui.rain.onclick = () => { ui.rain.classList.toggle('on'); world.rain = ui.rain.classList.contains('on'); };
-ui.erosion.onclick = () => { ui.erosion.classList.toggle('on'); world.erosion = ui.erosion.classList.contains('on'); };
-ui.drain.onclick = () => { world.reset(); uploadWater(); };
-ui.regen.onclick = () => newWorld(Math.floor(Math.random() * 1e6));
+ui.fast.onclick = () => {
+  ui.fast.classList.toggle('on');
+  worker.postMessage({ type: 'fast', on: ui.fast.classList.contains('on') });
+};
+ui.regen.onclick = () => worker.postMessage({ type: 'new', seed: Math.floor(Math.random() * 1e6) });
 
 // A short tap (not a drag) places a spring; tapping an existing spring removes it.
 const raycaster = new THREE.Raycaster();
@@ -218,10 +267,7 @@ function tapAt(cx, cy) {
   const c = (N - 1) / 2;
   const x = Math.round(hit.point.x + c), y = Math.round(hit.point.z + c);
   if (x < 2 || y < 2 || x > N - 3 || y > N - 3) return;
-  const near = world.springs.findIndex((s) => Math.hypot(s.x - x, s.y - y) < 4);
-  if (near >= 0) world.springs.splice(near, 1);
-  else if (world.springs.length < 12) world.addSpring(x, y);
-  rebuildSprings();
+  worker.postMessage({ type: 'spring', x, y });
   ui.hint.classList.add('gone');
 }
 
@@ -249,7 +295,6 @@ function frameCamera() {
   controls.update();
 }
 
-newWorld(seed);
 frameCamera();
 // ?zoom=1.5 moves the camera closer (posters); ?clean hides the buttons and text.
 if (params.has('zoom')) {
@@ -259,28 +304,20 @@ if (params.has('zoom')) {
 }
 if (params.has('clean')) document.body.classList.add('clean');
 
-// Demo and screenshot options: ?demo=3 puts 3 springs on high ground, ?ff=40 runs 40 seconds first.
+// ?years=30 runs 30 years before showing; ?demo=3 puts 3 springs on high ground.
+worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0) });
 if (params.has('demo')) {
-  for (const s of world.pickHighSpots(+params.get('demo') || 3)) world.addSpring(s.x, s.y);
-  rebuildSprings();
+  worker.postMessage({ type: 'demo', count: +params.get('demo') || 3 });
   ui.hint.classList.add('gone');
 }
-if (params.has('ff')) {
-  const steps = Math.round(+params.get('ff') / DT);
-  for (let k = 0; k < steps; k++) world.step(DT);
-  if (world.terrainDirty) { uploadTerrain(); world.terrainDirty = false; }
-  rebuildSprings();
-}
 
-let frame = 0, last = performance.now();
+// ?perf logs frames per second and simulated years per minute to the console.
+const perf = params.has('perf') ? { t: performance.now(), frames: 0, year: 0 } : null;
+let frame = 0;
 renderer.setAnimationLoop((now) => {
-  const elapsed = Math.min(0.1, (now - last) / 1000);
-  last = now;
-  // Simulation time runs faster than real time so a river reaches the sea in seconds.
-  const sub = elapsed > 0.03 ? SUBSTEPS : Math.max(2, Math.round(SUBSTEPS * elapsed / 0.0167));
-  for (let k = 0; k < sub; k++) world.step(DT);
-  uploadWater();
-  if (world.terrainDirty && frame % 10 === 0) { uploadTerrain(); world.terrainDirty = false; }
+  const t0 = performance.now();
+  if (pending) { const m = pending; pending = null; useSnapshot(m); }
+  const t1 = performance.now();
   waterMat.uniforms.uTime.value = now / 1000;
   const pulse = 1 + 0.35 * Math.sin(now / 300);
   springGroup.children.forEach((m, i) => {
@@ -289,4 +326,14 @@ renderer.setAnimationLoop((now) => {
   controls.update();
   renderer.render(scene, camera);
   frame++;
+  if (perf) {
+    perf.frames++;
+    perf.snapMs = (perf.snapMs || 0) + (t1 - t0);
+    perf.drawMs = (perf.drawMs || 0) + (performance.now() - t1);
+    if (now - perf.t > 3000) {
+      const y = parseInt(ui.clock.textContent) || 0;
+      console.log(`perf fps ${(perf.frames * 1000 / (now - perf.t)).toFixed(1)} years/min ${((y - perf.year) * 60000 / (now - perf.t)).toFixed(1)} N ${N} snap ${(perf.snapMs / perf.frames).toFixed(1)}ms draw ${(perf.drawMs / perf.frames).toFixed(1)}ms`);
+      perf.t = now; perf.frames = 0; perf.year = y; perf.snapMs = 0; perf.drawMs = 0;
+    }
+  }
 });
