@@ -50,13 +50,15 @@ function normals(out, h) {
 const TAU = 10;           // seconds of simulated time the flow is averaged over
 let slowQ = null, lastTime = 0;
 let channel = null, channelAt = -1e9;
+let down = null, order = null, qd = null; // drainage: next cell downhill, cells high to low
 const raw = { m: null };
 
 function channels() {
   const { H } = world, n = N * N;
-  const order = new Uint32Array(n);
+  order = new Uint32Array(n);
   for (let i = 0; i < n; i++) order[i] = i;
   order.sort((a, b) => H[b] - H[a]);
+  down = new Int32Array(n).fill(-1);
   const acc = new Float32Array(n).fill(1);
   for (let k = 0; k < n; k++) {
     const i = order[k];
@@ -69,7 +71,7 @@ function channels() {
       const sl = (H[i] - H[j]) * (dx && dy ? 0.7071 : 1);
       if (sl > bs) { bs = sl; best = j; }
     }
-    if (best >= 0) acc[best] += acc[i];
+    if (best >= 0) { acc[best] += acc[i]; down[i] = best; }
   }
   // about 5% of the map: a catchment of 150 cells on the 192-cell reference grid
   const thr = 150 * world.k * world.k;
@@ -89,9 +91,20 @@ function prepare(b) {
     const w = W[i];
     const sp = w > 0 ? Math.hypot(U[i], V[i]) : 0;
     b.spd[i] = sp;
-    const q = slowQ[i] += (w * sp - slowQ[i]) * a;
+    slowQ[i] += (w * sp - slowQ[i]) * a;
+  }
+  // Along a channel, a stretch is drawn at least as full as the stretch just above it (fading
+  // slowly), so a stream that runs low in the dry season thins out instead of breaking into dashes.
+  if (!qd || qd.length !== N * N) qd = new Float32Array(N * N);
+  qd.set(slowQ);
+  for (let k = 0; k < order.length; k++) {
+    const i = order[k], j = down[i];
+    if (j >= 0 && channel[i] && channel[j] && qd[i] * 0.97 > qd[j]) qd[j] = qd[i] * 0.97;
+  }
+  for (let i = 0; i < N * N; i++) {
+    const w = W[i], q = slowQ[i];
     let show = w > 0.15 ? w : 0;                                   // lakes and floods
-    if (channel[i]) { if (q > 0.02) show = Math.max(show, Math.min(0.6, 0.12 + q * 0.25)); }
+    if (channel[i]) { if (qd[i] > 0.02) show = Math.max(show, Math.min(0.6, 0.12 + qd[i] * 0.25)); }
     else if (q > 0.5) show = Math.max(show, Math.min(0.6, (q - 0.5) * 0.4));
     m[i] = show;
   }
