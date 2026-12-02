@@ -251,6 +251,13 @@ function frameCamera() {
 
 newWorld(seed);
 frameCamera();
+// ?zoom=1.5 moves the camera closer (posters); ?clean hides the buttons and text.
+if (params.has('zoom')) {
+  const z = +params.get('zoom') || 1;
+  camera.position.sub(controls.target).divideScalar(z).add(controls.target);
+  controls.update();
+}
+if (params.has('clean')) document.body.classList.add('clean');
 
 // Demo and screenshot options: ?demo=3 puts 3 springs on high ground, ?ff=40 runs 40 seconds first.
 if (params.has('demo')) {

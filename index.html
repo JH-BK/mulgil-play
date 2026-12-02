@@ -22,9 +22,10 @@
     -webkit-tap-highlight-color: transparent; }
   #bar button.on { background: rgba(60, 140, 230, 0.35); border-color: #7cc4ff; color: #eaf6ff; }
   #bar button:active { transform: scale(0.96); }
+  body.clean #title, body.clean #hint, body.clean #bar { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-c9b11bf/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-c9b11bf/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-697acbe/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-697acbe/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
@@ -37,6 +38,6 @@
   <button id="drain">물 빼기</button>
   <button id="regen">새 지형</button>
 </div>
-<script type="module" src="./mg-c9b11bf/src/main.js"></script>
+<script type="module" src="./mg-697acbe/src/main.js"></script>
 </body>
 </html>
