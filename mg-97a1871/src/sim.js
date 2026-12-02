@@ -259,14 +259,14 @@ export class World {
     }
     // Tuning.
     this.friction = 0.6;      // per second, fraction of pipe flux lost (keeps rivers from speeding up forever)
-    this.shallowDrag = 0.1;   // extra friction for thin water (per second, divided by depth + 0.05)
+    this.shallowDrag = 0;     // extra friction for thin water (per second, divided by depth + 0.05)
     this.evaporation = 0.01;  // per second, fraction of depth
     this.springRate = 9;      // water volume per second per spring
     this.Kc = 0.06; this.Ks = 0.3; this.Kd = 0.4; // sediment capacity, erosion, deposition
     this.rockHardness = 0.12; // bedrock wears this much as fast as soil
     this.morph = 3;           // ground changes this many times faster than the water that moves it
     this.talusDry = 1.3;      // steepest stable soil slope on dry ground (height per cell)
-    this.creep = 0.0007;       // share of a height difference that dry soil creeps per slide pass
+    this.creep = 0;            // share of a height difference that dry soil creeps per slide pass
     this.talusWet = 0.55;     // ...and under water, where banks give way much sooner
     this.weathering = 0.06;   // soil made from bedrock per year where the rock is bare
     this.cloudRate = 0.035;   // rain depth per second under the middle of a cloud
