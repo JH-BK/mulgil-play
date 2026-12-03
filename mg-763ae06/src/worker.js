@@ -58,6 +58,9 @@ function prepare(b) {
     slowW = Float32Array.from(W);
     lastTime = world.time;
   }
+  // Water depth and flow are judged in reference-grid units (depth / k, flow / k^2), so the
+  // picture looks the same on any grid; dep is handed back in this grid's cells.
+  const k = world.k, ik = 1 / k, ik2 = ik * ik;
   const el = Math.max(0, world.time - lastTime);
   if (!trace || trace.length !== n) trace = new Float32Array(n);
   const fade = Math.exp(-el / TAU_TRACE);
@@ -66,14 +69,17 @@ function prepare(b) {
   for (let i = 0; i < n; i++) {
     const w = slowW[i] += (W[i] - slowW[i]) * aw;
     const sp = w > 0 ? Math.sqrt((U[i]) ** 2 + (V[i]) ** 2) : 0;
-    b.spd[i] = sp;
-    const q = slowQ[i] += (w * sp - slowQ[i]) * a;
+    b.spd[i] = sp * ik;
+    const q = slowQ[i] += (w * sp * ik2 - slowQ[i]) * a;
     const tr = q > 0.03 && !world.sea[i] ? 1 : trace[i] * fade;
     trace[i] = tr; b.trace[i] = tr;
-    // Thresholds from the measured spread (seed 7): the top ~10% of cells by flow carry a stream,
-    // flow 0.01 and up; standing water counts from 0.03 deep (a metre or more).
-    const deep = w > 0.03 ? Math.min(0.8, 0.1 + w * 4) : 0;
-    const flow = q > 0.01 ? Math.min(0.8, 0.08 + q * 1.5) : 0;
+    // Thresholds from the measured spread (seed 7): the top ~5% of cells by flow carry a stream,
+    // flow 0.02 and up (about the stream density of real hill country at this scale; the top 10%
+    // drew every hillside gully as a straight blue streak); standing water counts from 0.03 deep
+    // (a metre or more).
+    const wn = w * ik;
+    const deep = wn > 0.03 ? Math.min(0.8, 0.1 + wn * 4) : 0;
+    const flow = q > 0.02 ? Math.min(0.8, 0.08 + q * 1.5) : 0;
     m[i] = deep > flow ? deep : flow;
   }
   // separable 1-2-1 blur, twice (about a 5x5 soft kernel)
@@ -106,20 +112,21 @@ function prepare(b) {
       // dep: water surface relative to the ground; negative sinks a dry cell's water out of sight
       // just under the ground: on the fine mesh the drawn edge then comes from the smooth visibility
       // value, not from the water plane diving into the bank within a fraction of a cell
-      if (v <= 0.05) { b.dep[i] = -0.05; continue; }
+      if (v <= 0.05) { b.dep[i] = -0.05 * k; continue; }
       const w = slowW[i];
       // a cell with water of its own sits on its own water
       // the real water level: shallow water stays shallow instead of floating on the ground
-      if (m[i] > 0.05) { b.dep[i] = Math.max(w, 0.004); continue; }
+      if (m[i] > 0.05) { b.dep[i] = Math.max(w, 0.004 * k); continue; }
       // little water here: use the wettest neighbour's level, never far above this ground
       let lvl = -1e9;
-      if (x > 0 && slowW[i - 1] > 0.01) lvl = Math.max(lvl, H[i - 1] + slowW[i - 1]);
-      if (x < N - 1 && slowW[i + 1] > 0.01) lvl = Math.max(lvl, H[i + 1] + slowW[i + 1]);
-      if (y > 0 && slowW[i - N] > 0.01) lvl = Math.max(lvl, H[i - N] + slowW[i - N]);
-      if (y < N - 1 && slowW[i + N] > 0.01) lvl = Math.max(lvl, H[i + N] + slowW[i + N]);
+      const wet = 0.01 * k;
+      if (x > 0 && slowW[i - 1] > wet) lvl = Math.max(lvl, H[i - 1] + slowW[i - 1]);
+      if (x < N - 1 && slowW[i + 1] > wet) lvl = Math.max(lvl, H[i + 1] + slowW[i + 1]);
+      if (y > 0 && slowW[i - N] > wet) lvl = Math.max(lvl, H[i - N] + slowW[i - N]);
+      if (y < N - 1 && slowW[i + N] > wet) lvl = Math.max(lvl, H[i + N] + slowW[i + N]);
       // the neighbour's level carried over: below this ground the bank hides it, so the water's
       // edge falls where the land rises above the water
-      b.dep[i] = lvl > -1e9 ? Math.max(-0.05, Math.min(lvl - H[i], 0.05)) : 0.004;
+      b.dep[i] = lvl > -1e9 ? Math.max(-0.05 * k, Math.min(lvl - H[i], 0.05 * k)) : 0.004 * k;
     }
   }
 }

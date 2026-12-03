@@ -265,7 +265,7 @@ export class World {
     for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
       const i = y * N + x;
       const s = Math.sqrt((H[i + 1] - H[i - 1]) ** 2 + (H[i + N] - H[i - N]) ** 2) * 0.5;
-      this.D[i] = Math.max(0.02, Math.min(0.25, 0.27 - s * 0.4));
+      this.D[i] = Math.max(0.02, Math.min(0.25, 0.27 - s * 0.4)) * this.k;
     }
     // Before anyone arrives the land is forest wherever forest can grow.
     this.forestRoom();
@@ -300,6 +300,8 @@ export class World {
     this.cloudRate = 0.00135;   // rain depth per second under the middle of a cloud
     this.villages = new Villages(this);
     this.climatePhase = [0, 1, 2, 3].map(() => this.rand() * Math.PI * 2);
+    this.stormYear = -1;      // the year yearWet was drawn for
+    this.yearWet = 1;         // this year's rain relative to the climate of the time (dry and wet years)
     this.clim = this.climateNow();
     this.gwFlow = 0.4;        // how easily groundwater moves through soil (per second per unit of slope)
     this.infiltration = 0;    // standing water no longer soaks in; rain is split as it lands
@@ -310,18 +312,18 @@ export class World {
   get year() { return Math.floor(this.time / YEAR) + 1; }
 
   // Slow climate swings made of a few long waves with random phases for each map:
-  //   wet:  rain relative to normal, about 0.6-1.4, with spells lasting decades (waves of ~70
-  //         and ~190 years)
+  //   wet:  rain relative to normal, about 0.75-1.25, with spells lasting decades (waves of ~70
+  //         and ~190 years); real wet and dry spells differ by tens of percent, not by half
   //   warm: -1 (cold) .. 1 (warm), waves of ~120 and ~300 years; moves the snowline and treeline
   //         and how fast water evaporates
   climateNow() {
     const y = this.time / YEAR, P = this.climatePhase;
-    const wet = 1 + 0.25 * Math.sin(2 * Math.PI * y / 70 + P[0]) + 0.15 * Math.sin(2 * Math.PI * y / 190 + P[1]);
+    const wet = 1 + 0.15 * Math.sin(2 * Math.PI * y / 70 + P[0]) + 0.09 * Math.sin(2 * Math.PI * y / 190 + P[1]);
     const warm = 0.65 * Math.sin(2 * Math.PI * y / 120 + P[2]) + 0.35 * Math.sin(2 * Math.PI * y / 300 + P[3]);
     return { wet, warm };
   }
   // rain systems per second relative to the old yearly average, so total rain stays about the same
-  get wetness() { return 0.9 * this.clim.wet; }    // ~1.5 m of rain a year at normal (seed 7, 12-year mean)
+  get wetness() { return 0.9 * this.clim.wet * this.yearWet; } // ~1.5 m of rain a year at normal (seed 7, 12-year mean)
 
   reset() {
     for (const a of [this.W, this.S, this.fL, this.fR, this.fT, this.fB, this.U, this.V]) a.fill(0);
@@ -365,16 +367,25 @@ export class World {
     const { N, H, W, wind } = this;
     // Rain systems are wide and keep moving, so over a year every part of the map gets a share
     // (about 1-1.8 m, like Korea), and one passing system leaves tens of centimetres, not metres.
+    // Each year draws its own amount of rain (0.8-1.2 times the climate of the time), so dry and
+    // wet years follow each other unevenly.
+    const yr = Math.floor(this.time / YEAR);
+    if (yr !== this.stormYear) { this.stormYear = yr; this.yearWet = 0.8 + 0.4 * this.rand(); }
     if (this.rand() < dt * 0.8 * this.wetness) {
       const side = (this.rand() - 0.5) * N * 1.2;
       const r = (26 + this.rand() * 34) * this.k;
       const back = N * 0.5 + r;
+      // About one rain system in 250 (one every ten years or so somewhere on the map) is a great
+      // storm, like a typhoon or a monsoon front that stalls: three times as heavy and half as fast,
+      // so the ground under it gets about six times the rain of an ordinary system. These make the
+      // big floods, unevenly in time, and more often in wet spells.
+      const cw = this.clim.wet, great = this.rand() < 0.004 * cw * cw * cw;
       this.clouds.push({
         x: N / 2 - wind.x * back - wind.y * side,
         y: N / 2 - wind.y * back + wind.x * side,
         r,
-        power: (0.5 + this.rand()) * (this.clim.wet > 1.25 ? 1.3 : 1), // wet spells bring heavier storms
-        speed: (6 + this.rand() * 6) * this.k,
+        power: (0.5 + this.rand()) * (great ? 3 : 1),
+        speed: (6 + this.rand() * 6) * this.k * (great ? 0.5 : 1),
         drift: (this.rand() - 0.5) * 0.6,
       });
     }
@@ -383,10 +394,10 @@ export class World {
       c.y += (wind.y + wind.x * c.drift) * c.speed * dt;
       const x0 = Math.max(1, Math.floor(c.x - c.r)), x1 = Math.min(N - 2, Math.ceil(c.x + c.r));
       const y0 = Math.max(1, Math.floor(c.y - c.r)), y1 = Math.min(N - 2, Math.ceil(c.y + c.r));
-      // rain is laid down every other step (twice as much), which halves the cost of wide clouds
-      if (this.steps % 2) continue;
-      const r2 = c.r * c.r, amt = this.cloudRate * c.power * dt * 2;
-      const { D, GW } = this;
+      // rain is laid down every 4th step (4 times as much), which quarters the cost of wide clouds
+      if (this.steps % 4) continue;
+      const r2 = c.r * c.r, amt = this.cloudRate * c.power * dt * 4 * this.k;
+      const { D, GW } = this, k = this.k;
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
         const d2 = (x - c.x) ** 2 + (y - c.y) ** 2;
         if (d2 >= r2) continue;
@@ -395,8 +406,8 @@ export class World {
         // Most rain soaks in. The wetter the ground already is, the more runs off over the surface
         // (saturation-excess runoff); bare rock sheds most of it.
         // Forest soil takes in more of it (roots, leaf litter), so cleared hillsides flood more.
-        const full = Math.min(1, GW[i] / (0.2 + 3.5 * D[i]));
-        const run = Math.min(1, (0.15 + 0.85 * full * full + (D[i] < 0.03 ? 0.5 : 0)) * (1 - 0.35 * this.T[i]));
+        const full = Math.min(1, GW[i] / (0.2 * k + 3.5 * D[i]));
+        const run = Math.min(1, (0.15 + 0.85 * full * full + (D[i] < 0.03 * k ? 0.5 : 0)) * (1 - 0.35 * this.T[i]));
         W[i] += rain * run;
         GW[i] += rain * (1 - run);
       }
@@ -414,7 +425,7 @@ export class World {
     // 1. Sources: clouds and springs.
     this.climate(dt);
     for (const s of this.springs) {
-      const amt = this.springRate * this.k * this.k * dt;
+      const amt = this.springRate * this.k * this.k * this.k * dt;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const x = s.x + dx, y = s.y + dy;
         if (x < 1 || y < 1 || x > N - 2 || y > N - 2) continue;
@@ -424,11 +435,13 @@ export class World {
     // 2. Pipe fluxes from the difference in water surface height.
     // Friction grows as the water gets shallower (bed drag matters more for a thin sheet),
     // so rain on a hillside creeps down slowly while a deep channel runs fast.
-    const c = dt * G, f0 = this.friction, fs = this.shallowDrag;
+    // Lengths are in cells and a cell is smaller on a finer grid, so gravity in cells per second
+    // squared grows with the grid (as do depths, speeds and every threshold on them below).
+    const ks = this.k, c = dt * G * ks, f0 = this.friction, fs = this.shallowDrag;
     for (let y = 1; y < N - 1; y++) {
       for (let x = 1; x < N - 1; x++) {
         const i = y * N + x, h = H[i] + W[i];
-        const keep = Math.max(0, 1 - (f0 + fs / (W[i] + 0.05)) * dt);
+        const keep = Math.max(0, 1 - (f0 + fs / (W[i] + 0.05 * ks)) * dt);
         let l = fL[i] * keep + c * (h - H[i - 1] - W[i - 1]); if (l < 0) l = 0;
         let r = fR[i] * keep + c * (h - H[i + 1] - W[i + 1]); if (r < 0) r = 0;
         let t = fT[i] * keep + c * (h - H[i - N] - W[i - N]); if (t < 0) t = 0;
@@ -438,7 +451,9 @@ export class World {
         fL[i] = l; fR[i] = r; fT[i] = t; fB[i] = b;
       }
     }
-    // 3. Move the water and work out the velocity it carried.
+    // 3. Move the water, let it evaporate (faster in warm spells), and work out its velocity.
+    const ev = 1 - this.evaporation * (1 + 0.3 * this.clim.warm) * dt;
+    const dmin = 0.05 * ks, vmax = 20 * ks;
     for (let y = 1; y < N - 1; y++) {
       for (let x = 1; x < N - 1; x++) {
         const i = y * N + x;
@@ -446,12 +461,13 @@ export class World {
         const outflow = fL[i] + fR[i] + fT[i] + fB[i];
         const w0 = W[i];
         const w1 = Math.max(0, w0 + dt * (inflow - outflow));
-        W[i] = w1;
-        const d = Math.max(0.05, (w0 + w1) * 0.5);
+        const we = w1 * ev;
+        W[i] = we < 1e-6 ? 0 : we;
+        const d = Math.max(dmin, (w0 + w1) * 0.5);
         let u = (fR[i - 1] - fL[i] + fR[i] - fL[i + 1]) * 0.5 / d;
         let v = (fB[i - N] - fT[i] + fB[i] - fT[i + N]) * 0.5 / d;
         const sp = Math.sqrt((u) ** 2 + (v) ** 2);
-        if (sp > 20) { u *= 20 / sp; v *= 20 / sp; }
+        if (sp > vmax) { u *= vmax / sp; v *= vmax / sp; }
         U[i] = u; V[i] = v;
       }
     }
@@ -464,7 +480,7 @@ export class World {
     // 4. Ground: running water digs and drops soil; over-steep soil slides down.
     if (this.erosion) {
       this.erode(dt);
-      if (this.steps % 4 === 0) this.slide();
+      if (this.steps % 8 === 0) this.slide(); // slopes settle slowly: every 8th step is plenty
     }
     if (this.steps % 4 === 2) this.groundwater(dt * 4);
     if (this.steps % 4 === 3) this.records(dt * 4);
@@ -472,22 +488,7 @@ export class World {
     if (this.erosion && this.steps % 4 === 1) this.banks(dt * 4);
     this.villages.watch();
     this.villages.tick();
-    // 5. Evaporation (faster in summer) and soaking into the soil.
-    const ev = 1 - this.evaporation * (1 + 0.3 * this.clim.warm) * dt;
-    const D = this.D, GW = this.GW, inf = this.infiltration * dt;
-    for (let i = 0; i < W.length; i++) {
-      if (W[i] === 0) continue;
-      let w = W[i] * ev;
-      if (w < 1e-6) { W[i] = 0; continue; } // a film this thin is gone (and keeps the maths fast)
-      if (w > 0) {
-        // Soil that is already full of water (a riverbed, a wet valley floor) takes no more,
-        // so a river does not drain away into its own bed.
-        const space = 0.2 + 3.5 * D[i] - GW[i];
-        const soak = space > 0 ? Math.min(w, inf * Math.min(1, D[i] * 10), space) : 0;
-        w -= soak; GW[i] += soak;
-      }
-      W[i] = w;
-    }
+    const GW = this.GW;
     if (this.steps % 20 === 0) {
       const years = (20 * dt) / YEAR;
       const slow = this.steps % 200 === 0; // weathering is so slow that every 10 s is plenty
@@ -496,7 +497,8 @@ export class World {
       // Weathering turns the top of the bedrock into soil: fast on bare rock, slow under deep soil.
       // The ground height stays the same; only the boundary between rock and soil moves down.
       const D = this.D;
-      if (slow) for (let i = 0; i < D.length; i++) D[i] += 10 * years * this.weathering * Math.exp(-D[i] / 0.1);
+      const k = this.k, wk = 10 * years * this.weathering * k, dk = 0.1 * k;
+      if (slow) for (let i = 0; i < D.length; i++) D[i] += wk * Math.exp(-D[i] / dk);
       if (slow) { this.forest(10 * years); this.findSea(); }
       // Groundwater as a slow bucket: plants draw some up and breathe it out (evapotranspiration),
       // and some seeps back out to the surface at a steady rate (baseflow), about 60% of the store
@@ -518,19 +520,19 @@ export class World {
   // of play cover decades of landscape change (a "morphological factor", as river models use).
   erode(dt) {
     const { N, H, D, F, W, S, S2, U, V, Kc, Ks, Kd, morph } = this;
-    const maxCut = 0.6 * dt;
+    const k = this.k, ik = 1 / k, maxCut = 0.6 * dt * k, wmin = 0.01 * k, smin = 1e-4 * k, half = 0.5 * ik;
     let changed = false;
     for (let y = 1; y < N - 1; y++) {
       for (let x = 1; x < N - 1; x++) {
         const i = y * N + x;
         const w = W[i];
-        if (w < 0.01 && S[i] < 1e-4) continue;
+        if (w < wmin && S[i] < smin) continue;
         const gx = (H[i + 1] - H[i - 1]) * 0.5, gy = (H[i + N] - H[i - N]) * 0.5;
         const g2 = gx * gx + gy * gy;
         const sin = Math.sqrt(g2 / (1 + g2));
         // Carrying power grows with depth, so a thin sheet of rain barely scratches a hillside
         // while a river channel keeps digging (closer to stream power than a speed-only rule).
-        const depthFactor = Math.min(1, w / 2);
+        const depthFactor = Math.min(1, w * half);
         const cap = Kc * Math.max(sin, 0.03) * Math.sqrt((U[i]) ** 2 + (V[i]) ** 2) * depthFactor;
         if (cap > S[i]) {
           // roots hold the soil: a forested slope loses far less to running water
@@ -542,23 +544,27 @@ export class World {
           D[i] -= soil * morph;
           H[i] -= cut * morph;
           S[i] += cut;
-          if (F[i] > 0) F[i] = Math.max(0, F[i] - soil * morph);
+          if (F[i] > 0) F[i] = Math.max(0, F[i] - soil * morph * ik);
         } else {
           const drop = Kd * (S[i] - cap) * dt;
           D[i] += drop * morph; H[i] += drop * morph; S[i] -= drop;
-          F[i] += drop * morph;
+          F[i] += drop * morph * ik;
         }
         changed = true;
       }
     }
-    // Sediment rides along with the water (look back along the velocity and copy what is there).
+    // Sediment rides along with the water (look back along the velocity and copy what is there),
+    // every 2nd step and twice as far: the look-back is stable at any step.
+    if (this.steps % 2) { if (changed) this.terrainDirty = true; return; }
+    dt *= 2;
     for (let y = 1; y < N - 1; y++) {
       for (let x = 1; x < N - 1; x++) {
         const i = y * N + x;
+        if (U[i] === 0 && V[i] === 0) { S2[i] = S[i]; continue; } // still water carries nothing anywhere
         let px = x - U[i] * dt, py = y - V[i] * dt;
         px = Math.min(N - 1.001, Math.max(0, px)); py = Math.min(N - 1.001, Math.max(0, py));
-        const ix = px | 0, iy = py | 0, fx = px - ix, fy = py - iy, k = iy * N + ix;
-        S2[i] = S[k] * (1 - fx) * (1 - fy) + S[k + 1] * fx * (1 - fy) + S[k + N] * (1 - fx) * fy + S[k + N + 1] * fx * fy;
+        const ix = px | 0, iy = py | 0, fx = px - ix, fy = py - iy, j = iy * N + ix;
+        S2[i] = S[j] * (1 - fx) * (1 - fy) + S[j + 1] * fx * (1 - fy) + S[j + N] * (1 - fx) * fy + S[j + N + 1] * fx * fy;
       }
     }
     S.set(S2);
@@ -650,7 +656,7 @@ export class World {
       const tl = 0.04 * (this.clim ? this.clim.warm : 0); // the treeline rises in warm spells
       const alt = 1 - smooth(0.52 + tl, 0.7 + tl, t);
       const steep = 1 - smooth(0.9, 1.5, slope);
-      const soil = smooth(0.005, 0.03, D[i]);
+      const soil = smooth(0.005, 0.03, D[i] / this.k);
       // very flat low ground (river plains) is a mix of meadow, marsh and woods
       const plain = 0.35 + 0.65 * smooth(0.05, 0.4, slope) + 0.65 * smooth(0.12, 0.3, t);
       TK[i] = WY[i] > 0.02 || (this.sea && this.sea[i]) ? 0 : alt * steep * soil * Math.min(1, plain);
@@ -665,7 +671,9 @@ export class World {
     const g = 0.12 * years;
     for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
       const i = y * N + x, v = T[i], k = TK[i];
-      if (v > k) { T[i] = v - (v - k) * Math.min(1, 0.3 * years); continue; }
+      // where forest cannot grow it thins over a few years; under standing water trees drown in
+      // about a year, so no forest stands on in a lake or a river bed
+      if (v > k) { T[i] = v - (v - k) * Math.min(1, (this.WY[i] > 0.02 ? 1.5 : 0.3) * years); continue; }
       const nb = (T[i - 1] + T[i + 1] + T[i - N] + T[i + N]) * 0.25;
       const seed = Math.max(v, 0.01 + 0.3 * nb);
       T[i] = Math.min(k, v + g * seed * (1 - v / Math.max(k, 1e-3)));
@@ -690,19 +698,22 @@ export class World {
   // Recorded from the start, so the first years already count; villages wait a few years anyway.
   records(dt) {
     const { W, U, V, QY, WY, FY } = this;
+    // QY and WY are kept in reference-grid units (depth / k, flow / k^2), so the rules that read
+    // them (villages, forest, the picture) need no change with the grid size.
     const a = dt / YEAR, a3 = dt / (YEAR * 3), b = dt / (YEAR * 5);
+    const k = this.k, ik = 1 / k, ik2 = ik * ik, deep = 0.03 * k, flood = 0.02 * k;
     for (let i = 0; i < W.length; i++) {
       const w = W[i];
       if (w === 0 && QY[i] === 0 && WY[i] === 0 && FY[i] === 0) continue;
-      QY[i] += ((w > 0 ? w * Math.sqrt((U[i]) ** 2 + (V[i]) ** 2) : 0) - QY[i]) * a3;
-      WY[i] += (w - WY[i]) * a;
-      FY[i] += ((w > 0.03 ? 1 : 0) - FY[i]) * b;
+      QY[i] += ((w > 0 ? w * Math.sqrt((U[i]) ** 2 + (V[i]) ** 2) * ik2 : 0) - QY[i]) * a3;
+      WY[i] += (w * ik - WY[i]) * a;
+      FY[i] += ((w > deep ? 1 : 0) - FY[i]) * b;
       // A flood over ground that is usually dry leaves a thin layer of fine silt: a few tens of
       // centimetres in a big flood. It makes the best farmland.
-      if (w > 0.02 && WY[i] < 0.005) {
+      if (w > flood && WY[i] < 0.005) {
         const silt = this.floodSilt * w * dt;
         this.H[i] += silt; this.D[i] += silt;
-        this.F[i] += this.floodFertile * w * dt;
+        this.F[i] += this.floodFertile * w * dt * ik;
         this.terrainDirty = true;
       }
     }
@@ -715,11 +726,11 @@ export class World {
   // cells upstream to two cells downstream; a straight reach barely touches its banks.
   banks(dt) {
     const { N, H, D, W, U, V, S } = this;
-    const K = this.bankRate * dt;
+    const k = this.k, K = this.bankRate * dt / k, wmin = 0.008 * k, qmin = 0.04 * k * k, vmin = 1e-3 * k, wcap = 0.1 * k;
     const at = (A, x, y) => {
       x = Math.min(N - 1.001, Math.max(0, x)); y = Math.min(N - 1.001, Math.max(0, y));
-      const ix = x | 0, iy = y | 0, fx = x - ix, fy = y - iy, k = iy * N + ix;
-      return A[k] * (1 - fx) * (1 - fy) + A[k + 1] * fx * (1 - fy) + A[k + N] * (1 - fx) * fy + A[k + N + 1] * fx * fy;
+      const ix = x | 0, iy = y | 0, fx = x - ix, fy = y - iy, j = iy * N + ix;
+      return A[j] * (1 - fx) * (1 - fy) + A[j + 1] * fx * (1 - fy) + A[j + N] * (1 - fx) * fy + A[j + N + 1] * fx * fy;
     };
     const nb = [-1, 1, -N, N], ox = [-1, 1, 0, 0], oy = [0, 0, -1, 1];
     let changed = false;
@@ -727,14 +738,14 @@ export class World {
       for (let x = 3; x < N - 3; x++) {
         const c = y * N + x;
         const w = W[c];
-        if (w < 0.008) continue;
+        if (w < wmin) continue;
         const sp = Math.sqrt((U[c]) ** 2 + (V[c]) ** 2);
-        if (w * sp < 0.04) continue;                // only larger rivers (top ~3% by flow) wander
+        if (w * sp < qmin) continue;                // only larger rivers (top ~3% by flow) wander
         const tx = U[c] / sp, ty = V[c] / sp;
         const ux = at(U, x - 2 * tx, y - 2 * ty), uy = at(V, x - 2 * tx, y - 2 * ty);
         const dx = at(U, x + 2 * tx, y + 2 * ty), dy = at(V, x + 2 * tx, y + 2 * ty);
         const lu = Math.sqrt((ux) ** 2 + (uy) ** 2), ld = Math.sqrt((dx) ** 2 + (dy) ** 2);
-        if (lu < 1e-3 || ld < 1e-3) continue;
+        if (lu < vmin || ld < vmin) continue;
         const turn = (ux * dy - uy * dx) / (lu * ld);  // sine of the bend angle, signed
         if (Math.abs(turn) < 0.05) continue;
         // outer side of the bend: away from the centre the river is turning around
@@ -742,18 +753,18 @@ export class World {
         const oxv = s * ty, oyv = -s * tx;
         // the inner bank: the side cell facing the centre of the bend, if it is low (a bar)
         let inner = -1, best = 0.3;
-        for (let k = 0; k < 4; k++) {
-          const into = -(ox[k] * oxv + oy[k] * oyv);
-          const j = c + nb[k];
+        for (let n = 0; n < 4; n++) {
+          const into = -(ox[n] * oxv + oy[n] * oyv);
+          const j = c + nb[n];
           if (into > best && H[j] < H[c] + w) { best = into; inner = j; }
         }
-        for (let k = 0; k < 4; k++) {
-          const out = ox[k] * oxv + oy[k] * oyv;
+        for (let n = 0; n < 4; n++) {
+          const out = ox[n] * oxv + oy[n] * oyv;
           if (out < 0.3) continue;
-          const b = c + nb[k];
+          const b = c + nb[n];
           const rise = H[b] - (H[c] + w);             // bank standing above the water surface
           if (rise <= 0) continue;
-          const want = K * sp * Math.abs(turn) * out * Math.min(w, 0.1) * (1 - 0.5 * this.T[b]); // a wooded bank holds
+          const want = K * sp * Math.abs(turn) * out * Math.min(w, wcap) * (1 - 0.5 * this.T[b]); // a wooded bank holds
           const soil = Math.min(want, D[b]);
           const cut = Math.min(soil + (want - soil) * this.rockHardness, rise + w);
           if (cut <= 0) continue;
@@ -761,7 +772,7 @@ export class World {
           D[b] = Math.max(0, D[b] - cut);
           // What the outer bank loses builds the inner bank (a point bar), so the river keeps its
           // width and moves sideways; if there is no low inner side, the water carries it off.
-          if (inner >= 0) { H[inner] += cut; D[inner] += cut; this.F[inner] += cut * 5; }
+          if (inner >= 0) { H[inner] += cut; D[inner] += cut; this.F[inner] += cut * 5 / k; }
           else S[c] += cut;
           changed = true;
         }
@@ -775,10 +786,10 @@ export class World {
   // the rest comes out as seepage. That seepage keeps rivers running through the dry season.
   groundwater(dt) {
     const { N, H, D, GW, W, dH } = this;
-    const k = this.gwFlow * dt;
+    const k = this.gwFlow * dt * this.k, r0 = 0.2 * this.k;
     // Water is held in the soil and the weathered rock under it, so storage is several times the
     // soil depth.
-    const room = (i) => 0.2 + 3.5 * D[i];
+    const room = (i) => r0 + 3.5 * D[i];
     dH.fill(0);
     for (let y = 1; y < N - 1; y++) {
       for (let x = 1; x < N - 1; x++) {
@@ -814,25 +825,26 @@ export class World {
   // much lower, so a river undercuts its banks, the bank falls in, and the channel moves sideways.
   slide() {
     const { N, H, D, W, dH, talusDry, talusWet } = this;
+    const dmin = 0.001 * this.k, shallow = 0.05 * this.k, under = 0.15 * this.k;
     const ex4 = [0, 0, 0, 0];
     dH.fill(0);
     const nb = [-1, 1, -N, N];
     for (let y = 1; y < N - 1; y++) {
       for (let x = 1; x < N - 1; x++) {
         const i = y * N + x;
-        if (D[i] <= 0.001) continue;
+        if (D[i] <= dmin) continue;
         let total = 0, most = 0, creep = 0;
         const ex = ex4;
-        const dry = W[i] < 0.05;
+        const dry = W[i] < shallow;
         for (let k = 0; k < 4; k++) {
           const j = i + nb[k];
           const drop = H[i] - H[j];
           // roots let a wooded slope stand steeper before it slides
-          const talus = (W[i] > 0.15 || W[j] > 0.15 ? talusWet : talusDry) * (1 + 0.4 * this.T[i]);
+          const talus = (W[i] > under || W[j] > under ? talusWet : talusDry) * (1 + 0.4 * this.T[i]);
           // Soil creep: on dry hillsides soil moves a little toward every lower neighbour, which
           // rounds off one-cell rills that the grid would otherwise leave as straight scratches.
           let e = drop > talus ? drop - talus : 0;
-          if (dry && drop > 0 && W[j] < 0.05) { const c = drop * this.creep; e += c; creep += c; }
+          if (dry && drop > 0 && W[j] < shallow) { const c = drop * this.creep; e += c; creep += c; }
           ex[k] = e; total += e; if (e > most) most = e;
         }
         if (total === 0) continue;
@@ -852,15 +864,17 @@ export class World {
 
   // Simple numbers to check that the model behaves (no NaN, water reaches the sea, etc.).
   stats() {
+    // in reference-grid units, so runs on different grids compare directly
+    const k = this.k, deep = 0.1 * k;
     let vol = 0, wet = 0, maxW = 0, maxV = 0, bad = 0, soil = 0;
     for (let i = 0; i < this.W.length; i++) {
       const w = this.W[i];
       if (!Number.isFinite(w) || !Number.isFinite(this.H[i]) || this.D[i] < -1e-3) bad++;
-      vol += w; if (w > 0.1) wet++; if (w > maxW) maxW = w;
+      vol += w; if (w > deep) wet++; if (w > maxW) maxW = w;
       soil += this.D[i];
-      const sp = Math.sqrt((this.U[i]) ** 2 + (this.V[i]) ** 2); if (w > 0.1 && sp > maxV) maxV = sp;
+      const sp = Math.sqrt((this.U[i]) ** 2 + (this.V[i]) ** 2); if (w > deep && sp > maxV) maxV = sp;
     }
-    return { year: this.year, wet: +this.clim.wet.toFixed(2), warm: +this.clim.warm.toFixed(2), villages: this.villages.alive, people: this.villages.people, clouds: this.clouds.length, vol: Math.round(vol), wet, maxW: +maxW.toFixed(2), maxV: +maxV.toFixed(1), soil: Math.round(soil), bad };
+    return { year: this.year, wet: +this.clim.wet.toFixed(2), warm: +this.clim.warm.toFixed(2), villages: this.villages.alive, people: this.villages.people, clouds: this.clouds.length, vol: Math.round(vol / k ** 3), wet: Math.round(wet / k ** 2), maxW: +(maxW / k).toFixed(2), maxV: +(maxV / k).toFixed(1), soil: Math.round(soil / k ** 3), bad };
   }
 
   // Spring spots for demos: high cells, spread apart.

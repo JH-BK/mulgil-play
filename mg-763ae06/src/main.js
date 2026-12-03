@@ -6,9 +6,10 @@ import { TEXT, storyLine, pickLang } from './i18n.js';
 const params = new URLSearchParams(location.search);
 let lang = pickLang(params);
 let T = TEXT[lang];
-// Phones get a coarser grid (about half the work per step); the map keeps the same shape.
+// Phones get a coarser grid (about a third of the work per step); the map keeps the same shape,
+// and the model works in real lengths, so rivers and villages behave alike on every grid.
 const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900;
-const N = +(params.get('n') || (phone ? 144 : 192));
+const N = +(params.get('n') || (phone ? 144 : 256));
 const TOP = peakHeight(N);
 let seed = +(params.get('seed') || Math.floor(Math.random() * 1e6));
 
@@ -32,7 +33,8 @@ controls.target.set(0, TOP * 0.25, 0);
 // smooth Catmull-Rom curves (and their slopes come from the same curves), soil, silt and water are
 // blended linearly, and steep or high ground gets small crags from noise. So ridges and river banks
 // are curves instead of grid steps, and the CPU no longer rewrites vertices every frame.
-const R = +(params.get('r') || (phone ? 2 : 3));
+// (a fine grid needs less: 256 x 2 is already about as many points as 192 x 3)
+const R = +(params.get('r') || (phone || N >= 224 ? 2 : 3));
 const C = (N - 1) / 2;
 function fineMesh() {
   const M = (N - 1) * R + 1;
@@ -100,7 +102,7 @@ const GRID = NOISE + `
   // ground height with crags on steep or high ground, none where water is drawn
   vec4 groundAt(vec2 g, out float soil, out float fert) {
     vec3 c = groundCurve(g);
-    soil = lin(tSoil, g); fert = lin(tFert, g);
+    soil = lin(tSoil, g) * 192.0 / uN; fert = lin(tFert, g); // soil in reference-grid cells
     float slope = length(c.yz);
     float rocky = max(smoothstep(0.4, 1.1, slope), smoothstep(0.55, 0.9, c.x / uTop));
     rocky = max(rocky, 1.0 - smoothstep(0.012, 0.04, soil));
@@ -251,7 +253,8 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       vec3 woods = forest * (0.9 + c0 * 0.16);
       // a crisp, ragged forest edge: a narrow cut-off shifted by fine noise, anti-aliased to a pixel
       float edgeN = vnoise(q * 1.7) * 0.6 + vnoise(q * 4.3) * 0.4;
-      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35;
+      // no forest under water that is drawn (a flood, a new lake): the trees stop at the shore
+      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.03, 0.08, vWet) * 1.5;
       float fw = max(fwidth(fv), 0.01);
       float inWoods = smoothstep(0.5 - fw, 0.5 + fw, fv);
       // single tree crowns up close: round crowns on a jittered grid, lit on the sun side,
@@ -321,16 +324,25 @@ const naturalWaterMat = new THREE.ShaderMaterial({
   polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
   uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) } },
   vertexShader: WATER_VS,
-  fragmentShader: `
-    uniform vec3 uLight, uSky; uniform float uTime; uniform vec2 uFog;
+  fragmentShader: NOISE + `
+    uniform vec3 uLight, uSky; uniform float uTime, uN; uniform vec2 uFog;
     varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
+    // a ripple height: two layers of smooth noise drifting different ways, so there is no
+    // repeating pattern (sines along x and z made a grid of bright dots on open water)
+    float ripple(vec2 p, float t) {
+      return vnoise(p + vec2(t * 0.31, t * 0.17)) + 0.55 * vnoise(p * 2.3 + vec2(-t * 0.23, t * 0.41) + 5.1);
+    }
     void main() {
       if (vW < 0.04) discard;
       vec3 n = normalize(vN);
-      // small moving ripples in the shading only
+      // small moving ripples in the shading only, about the same size in metres on any grid,
+      // fading out with distance before they shimmer
       float t = uTime * 0.6;
-      n = normalize(n + vec3(sin(vPos.x * 2.3 + t) + sin(vPos.z * 1.7 - t * 1.3), 0.0,
-                             cos(vPos.z * 2.1 + t * 0.8) + sin(vPos.x * 1.3 + t)) * 0.04);
+      vec2 rp = vPos.xz * 1.1 * 192.0 / uN;
+      float e = 0.2, r0 = ripple(rp, t);
+      vec2 grad = vec2(ripple(rp + vec2(e, 0.0), t) - r0, ripple(rp + vec2(0.0, e), t) - r0) / e;
+      float rnear = 1.0 - smoothstep(uFog.x * 0.3, uFog.x * 1.1, vDist);
+      n = normalize(n - vec3(grad.x, 0.0, grad.y) * 0.05 * (0.35 + 0.65 * rnear));
       float depth = smoothstep(0.05, 0.6, vW);
       float fast = clamp(vS / 9.0, 0.0, 1.0);
       vec3 col = mix(vec3(0.33, 0.58, 0.66), vec3(0.17, 0.38, 0.54), depth);
@@ -411,16 +423,17 @@ const lightMat = new THREE.ShaderMaterial({
   uniforms: { uScale: { value: 1 }, uTime: { value: 0 }, uDay: { value: 0 } },
   vertexShader: `
     attribute float aSize; attribute vec3 aColor; attribute float aSeed; attribute float aKind;
+    attribute vec3 aRoof; attribute float aFoot;
     uniform float uScale, uTime, uDay;
     varying vec3 vColor; varying float vKind;
     void main() {
       vec4 mv = modelViewMatrix * vec4(position, 1.0);
       float flicker = 0.85 + 0.15 * sin(uTime * (1.5 + aSeed * 2.0) + aSeed * 40.0);
-      // by day a house is a small roof: terracotta or pale, no glow
-      vec3 roof = mix(vec3(0.72, 0.36, 0.26), vec3(0.88, 0.84, 0.76), step(0.6, aSeed));
-      vColor = uDay > 0.5 ? (aKind > 1.5 ? vec3(0.55, 0.52, 0.48) : roof) : aColor * flicker;
+      // by day a house seen from afar is a dot in its own roof colour, about its own size, where
+      // the little house stands when seen up close
+      vColor = uDay > 0.5 ? aRoof : aColor * flicker;
       vKind = aKind;
-      gl_PointSize = aSize * uScale / -mv.z * (uDay > 0.5 ? 0.5 : 1.0);
+      gl_PointSize = (uDay > 0.5 ? aFoot : aSize) * uScale / -mv.z;
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: `
@@ -494,53 +507,105 @@ const ROOF_STYLES = [
   [0.74, 0.62, 0.40], // thatch
 ];
 
+// The ground as the GPU draws it: the same Catmull-Rom curve over the height grid (x, y in grid
+// cells) and its slope. Houses stand on this curve, so they neither float nor sink into it.
+function crW(t) { const t2 = t * t, t3 = t2 * t; return [-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1, -1.5 * t3 + 2 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2]; }
+function crD(t) { const t2 = t * t; return [-1.5 * t2 + 2 * t - 0.5, 4.5 * t2 - 5 * t, -4.5 * t2 + 4 * t + 0.5, 1.5 * t2 - t]; }
+function surfaceAt(x, y) {
+  x = Math.min(N - 1.001, Math.max(0, x)); y = Math.min(N - 1.001, Math.max(0, y));
+  const bx = Math.floor(x), by = Math.floor(y), wx = crW(x - bx), wy = crW(y - by), dx = crD(x - bx), dy = crD(y - by);
+  let h = 0, sx = 0, sy = 0;
+  for (let j = 0; j < 4; j++) {
+    const row = Math.min(N - 1, Math.max(0, by + j - 1)) * N;
+    let rw = 0, rd = 0;
+    for (let i = 0; i < 4; i++) { const v = groundH[row + Math.min(N - 1, Math.max(0, bx + i - 1))]; rw += v * wx[i]; rd += v * dx[i]; }
+    h += rw * wy[j]; sx += rd * wy[j]; sy += rw * dy[j];
+  }
+  return [h, sx, sy];
+}
+const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+// How much the shader roughens the ground here with crags (as in groundAt): houses keep off it.
+function rockyAt(x, y) {
+  const [h, sx, sy] = surfaceAt(x, y);
+  const soil = groundD[Math.round(y) * N + Math.round(x)] * 192 / N;
+  return Math.max(sstep(0.4, 1.1, Math.hypot(sx, sy)), sstep(0.55, 0.9, h / TOP), 1 - sstep(0.012, 0.04, soil));
+}
+function slopeAt(x, y) { const [, sx, sy] = surfaceAt(x, y); return [sx, sy]; }
+// the lowest ground under a house's footprint, so the downhill side never hangs in the air
+function baseOf(home) {
+  const ca = Math.cos(home.a), sa = Math.sin(home.a), L = 0.5 * home.s, W = 0.35 * home.s;
+  let low = Infinity;
+  for (const [u, v] of [[L, W], [L, -W], [-L, W], [-L, -W], [0, 0]]) {
+    low = Math.min(low, surfaceAt(home.x + u * ca - v * sa, home.y + u * sa + v * ca)[0]);
+  }
+  return low;
+}
+
 // Where a village's houses go, the way many old villages sit: against the hill with the water and
 // fields in front. The cluster's centre is nudged uphill from the village point; houses are added
-// one by one next to houses already there (a little apart, unevenly), skipping water, steep ground
-// and overlaps, nearest the centre first. Each faces downhill, its ridge along the contour.
-function slopeAt(x, y) {
-  const hx = (xx, yy) => heightAt(xx - C, yy - C);
-  return [hx(x + 1, y) - hx(x - 1, y), hx(x, y + 1) - hx(x, y - 1)];
-}
+// one by one next to houses already there (a little apart, unevenly), skipping water, rocky or
+// steep ground and overlaps, nearest the centre first. Each faces downhill, its ridge along the
+// contour.
+// A village keeps its houses: they are remembered between redraws, a house goes only when water
+// reaches it (or the village shrinks: newest first), and new ones are added as it grows. Only a
+// village that moves to a new site is laid out afresh.
+const houseCache = new Map(); // village id -> { x, y, up, ridge, homes, tries, made }
 function layoutVillage(id, x, y, pop, out) {
   const k = N / 192, hs = 0.75 * k;           // a house is about 0.75 cells long (drawn larger than life)
-  const [gx, gz] = slopeAt(x, y);
-  const gl = Math.hypot(gx, gz);
-  const up = gl > 0.02 * k ? [gx / gl, gz / gl] : [Math.cos(hash(id, 7) * 6.28), Math.sin(hash(id, 7) * 6.28)];
-  const ridge = Math.atan2(up[1], up[0]) + Math.PI / 2;  // along the contour
+  let c = houseCache.get(id);
+  if (!c || c.x !== x || c.y !== y) {
+    const [gx, gz] = slopeAt(x, y);
+    const gl = Math.hypot(gx, gz);
+    const up = gl > 0.02 ? [gx / gl, gz / gl] : [Math.cos(hash(id, 7) * 6.28), Math.sin(hash(id, 7) * 6.28)];
+    c = { x, y, up, ridge: Math.atan2(up[1], up[0]) + Math.PI / 2, homes: [], tries: 0, made: 0 };
+    houseCache.set(id, c);
+  }
+  c.seen = true;
   const n = Math.max(3, Math.min(60, Math.round(pop / 3.5)));
   const Rmax = (1.0 + Math.sqrt(pop) * 0.38) * k;
-  const cx = x + up[0] * Rmax * 0.25, cy = y + up[1] * Rmax * 0.25;
-  const hx = (xx, yy) => heightAt(xx - C, yy - C);
-  const ok = (px, py, mine) => {
-    if (px < 1 || py < 1 || px > N - 2 || py > N - 2) return false;
+  const cx = x + c.up[0] * Rmax * 0.25, cy = y + c.up[1] * Rmax * 0.25;
+  const wetAt = (px, py) => waterSeen[Math.round(py) * N + Math.round(px)] > 0.07;
+  const ok = (px, py) => {
+    if (px < 2 || py < 2 || px > N - 3 || py > N - 3) return false;
     if (Math.hypot(px - cx, py - cy) > Rmax) return false;
-    if (waterSeen[Math.round(py) * N + Math.round(px)] > 0.07) return false;
-    const sl = Math.abs(hx(px + 0.5, py) - hx(px - 0.5, py)) + Math.abs(hx(px, py + 0.5) - hx(px, py - 0.5));
-    if (sl > 0.6 * k) return false;
-    return !mine.some((o) => Math.hypot(o.x - px, o.y - py) < hs * 1.15);
+    if (wetAt(px, py) || rockyAt(px, py) > 0.03) return false;
+    return !c.homes.some((o) => Math.hypot(o.x - px, o.y - py) < hs * 1.15);
   };
-  const mine = [];
-  if (ok(cx, cy, mine)) mine.push({ x: cx, y: cy });
-  else if (ok(x, y, mine)) mine.push({ x, y });
-  else return;
-  let seed = 0;
-  while (mine.length < n && seed < n * 30) {
+  c.homes = c.homes.filter((h) => !wetAt(h.x, h.y));
+  while (c.homes.length > n) c.homes.pop();
+  const add = (px, py) => {
+    const j = c.made++;
+    c.homes.push({ x: px, y: py, a: c.ridge + (hash(id, j + 700) - 0.5) * 0.5, s: hs * (0.85 + hash(id, j + 800) * 0.35), id, j });
+  };
+  if (!c.homes.length) {
+    if (ok(cx, cy)) add(cx, cy);
+    else if (ok(x, y)) add(x, y);
+  }
+  let budget = c.homes.length ? (n - c.homes.length) * 30 : 0;
+  while (c.homes.length < n && budget > 0) {
     // try a handful of spots next to existing houses; keep the one nearest the centre
     let best = null, bs = Infinity;
-    for (let t = 0; t < 10; t++, seed++) {
-      const from = mine[Math.floor(hash(id, 1000 + seed) * mine.length)];
+    for (let t = 0; t < 10; t++, c.tries++, budget--) {
+      const seed = c.tries;
+      const from = c.homes[Math.floor(hash(id, 1000 + seed) * c.homes.length)];
       const a = hash(id, 2000 + seed) * 6.2832, d = hs * (1.2 + hash(id, 3000 + seed) * 0.7);
       const px = from.x + Math.cos(a) * d, py = from.y + Math.sin(a) * d;
-      if (!ok(px, py, mine)) continue;
+      if (!ok(px, py)) continue;
       const score = Math.hypot(px - cx, py - cy) + hash(id, 4000 + seed) * hs;
-      if (score < bs) { bs = score; best = { x: px, y: py }; }
+      if (score < bs) { bs = score; best = [px, py]; }
     }
-    if (!best) { seed += 10; if (seed > n * 30) break; continue; }
-    mine.push(best);
+    if (best) add(best[0], best[1]);
   }
-  mine.forEach((m, j) => out.push({ x: m.x, y: m.y, a: ridge + (hash(id, j + 700) - 0.5) * 0.5,
-    s: hs * (0.85 + hash(id, j + 800) * 0.35), id, j }));
+  for (const h of c.homes) out.push(h);
+}
+// a village mostly has one roof style (tiles about 45%, thatch 35%, slate 20%), with a few others
+// mixed in; the far-away roof dots use the same colour as the house
+function roofColour(home, out) {
+  const v = hash(home.id, home.j + 900);
+  const pickStyle = (r) => (r < 0.45 ? 0 : r < 0.8 ? 2 : 1);
+  const style = hash(home.id, 31) < 0.8 ? pickStyle(hash(home.id, 32)) : pickStyle(v);
+  const [r, g, b] = ROOF_STYLES[hash(home.id, home.j + 950) < 0.85 ? style : (style + 1) % 3];
+  return out.setRGB(r * (0.9 + v * 0.2), g * (0.9 + v * 0.2), b * (0.9 + v * 0.2));
 }
 
 // Fields: flat, dry, not rocky ground within a village's field circle (as the model keeps open)
@@ -578,55 +643,33 @@ function drawVillages(list) {
   villagesAt = performance.now();
   const wet = (x, y) => waterSeen[Math.min(N - 1, Math.max(0, Math.round(y))) * N + Math.min(N - 1, Math.max(0, Math.round(x)))] > 0.07;
   const c = (N - 1) / 2, k = N / 192;
-  const pos = [], size = [], col = [], seed = [], kind = [];
-  const ground = (x, y) => groundH[Math.min(N - 1, Math.max(0, Math.round(y))) * N + Math.min(N - 1, Math.max(0, Math.round(x)))];
-  for (const [id, x, y, pop, ruin] of list) {
-    if (ruin) {
-      for (let j = 0; j < 3; j++) {
-        const a = hash(id, j) * 6.283, r = hash(id, j + 50) * 1.5 * k;
-        const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
-        pos.push(px - c, ground(px, py) + 0.3, py - c); size.push(2.2); col.push(0.35, 0.42, 0.55); seed.push(hash(id, j + 9)); kind.push(2);
-      }
-      continue;
-    }
-    // centre glow
-    pos.push(x - c, ground(x, y) + 0.6, y - c);
-    size.push((4 + Math.sqrt(pop) * 1.1) * k); col.push(0.32, 0.15, 0.04); seed.push(hash(id, 99)); kind.push(1);
-    // houses
-    const n = Math.max(2, Math.min(36, Math.round(pop / 4)));
-    const R = (1 + Math.sqrt(pop) * 0.3) * k;
-    for (let j = 0; j < n; j++) {
-      const a = hash(id, j) * 6.283, r = Math.sqrt(hash(id, j + 100)) * R;
-      const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
-      if (wet(px, py)) continue;                       // no houses standing in the water
-      pos.push(px - c, ground(px, py) + 0.35, py - c);
-      size.push((2.4 + hash(id, j + 200) * 1.6) * k);
-      const warm = hash(id, j + 300);
-      col.push(1.0, 0.62 + warm * 0.2, 0.25 + warm * 0.15);
-      seed.push(hash(id, j + 400));
-      kind.push(0);
-    }
-  }
-  lightGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  lightGeo.setAttribute('aSize', new THREE.Float32BufferAttribute(size, 1));
-  lightGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
-  lightGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
-  lightGeo.setAttribute('aKind', new THREE.Float32BufferAttribute(kind, 1));
-  // houses for the natural look
+  const ground = (x, y) => surfaceAt(x, y)[0];
+  // houses (the natural look draws them up close; the dots below stand in for them from afar)
   const homes = [];
   for (const [id, x, y, pop, ruin] of list) {
     if (ruin) {
+      houseCache.delete(id);
       for (let j = 0; j < 3; j++) homes.push({ x: x + (hash(id, j) - 0.5) * 2 * k, y: y + (hash(id, j + 9) - 0.5) * 2 * k,
         a: hash(id, j + 3) * 3, s: 0.7 * k, id, j, ruin: true });
     } else layoutVillage(id, x, y, pop, homes);
   }
+  for (const [id, hc] of houseCache) { if (!hc.seen) houseCache.delete(id); else hc.seen = false; }
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
   const p3 = new THREE.Vector3(), s3 = new THREE.Vector3(), wall = new THREE.Color(), roofC = new THREE.Color();
+  // lights (simulation look) and roof dots (natural look from afar): one per house, same place
+  const pos = [], size = [], col = [], seed = [], kind = [], roof = [], foot = [];
+  for (const [id, x, y, pop, ruin] of list) {
+    if (ruin) continue;
+    pos.push(x - c, surfaceAt(x, y)[0] + 0.6, y - c); // centre glow
+    size.push((4 + Math.sqrt(pop) * 1.1) * k); col.push(0.32, 0.15, 0.04); seed.push(hash(id, 99)); kind.push(1);
+    roof.push(0, 0, 0); foot.push(0);
+  }
   let h = 0;
   for (const home of homes) {
     if (h >= MAX_HOUSES) break;
+    const base = baseOf(home);
     q.setFromAxisAngle(up, -home.a);
-    p3.set(home.x - C, heightAt(home.x - C, home.y - C) - 0.05, home.y - C);
+    p3.set(home.x - C, base - 0.03 * home.s, home.y - C);
     s3.set(home.s, home.ruin ? home.s * 0.45 : home.s, home.s);
     m4.compose(p3, q, s3);
     bodies.setMatrixAt(h, m4);
@@ -636,19 +679,32 @@ function drawVillages(list) {
     if (home.ruin) wall.setRGB(0.55, 0.53, 0.5);
     else wall.setRGB(0.92 - v * 0.08, 0.89 - v * 0.08, 0.83 - v * 0.06);
     bodies.setColorAt(h, wall);
-    // each village mostly one roof style, with a few others mixed in
-    // a village's main style: tiles about 45%, thatch 35%, slate 20%
-    const pickStyle = (r) => (r < 0.45 ? 0 : r < 0.8 ? 2 : 1);
-    const style = hash(home.id, 31) < 0.8 ? pickStyle(hash(home.id, 32)) : pickStyle(v);
-    const [r, g, b] = ROOF_STYLES[hash(home.id, home.j + 950) < 0.85 ? style : (style + 1) % 3];
-    roofC.setRGB(r * (0.9 + v * 0.2), g * (0.9 + v * 0.2), b * (0.9 + v * 0.2));
+    if (home.ruin) roofC.setRGB(0.55, 0.52, 0.48); else roofColour(home, roofC);
     roofs.setColorAt(h, roofC);
     h++;
+    pos.push(home.x - c, base + (home.ruin ? 0.3 : 0.75) * home.s, home.y - c);
+    if (home.ruin) { size.push(2.2); col.push(0.35, 0.42, 0.55); kind.push(2); }
+    else {
+      size.push((2.4 + hash(home.id, home.j + 200) * 1.6) * k);
+      const warm = hash(home.id, home.j + 300);
+      col.push(1.0, 0.62 + warm * 0.2, 0.25 + warm * 0.15);
+      kind.push(0);
+    }
+    seed.push(hash(home.id, home.j + 400));
+    roof.push(roofC.r, roofC.g, roofC.b);
+    foot.push(home.s * 1.25); // the dot is drawn 0.8 of its size: about the house's own length
   }
   bodies.count = roofs.count = h;
   bodies.instanceMatrix.needsUpdate = roofs.instanceMatrix.needsUpdate = true;
   if (bodies.instanceColor) bodies.instanceColor.needsUpdate = true;
   if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
+  lightGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  lightGeo.setAttribute('aSize', new THREE.Float32BufferAttribute(size, 1));
+  lightGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
+  lightGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
+  lightGeo.setAttribute('aKind', new THREE.Float32BufferAttribute(kind, 1));
+  lightGeo.setAttribute('aRoof', new THREE.Float32BufferAttribute(roof, 3));
+  lightGeo.setAttribute('aFoot', new THREE.Float32BufferAttribute(foot, 1));
   drawFields(list.filter((v) => !v[4]));
   // roads: each living village to its nearest living neighbour within reach, draped on the ground
   const alive = list.filter((v) => !v[4]);
@@ -707,11 +763,12 @@ function drawVillages(list) {
 // ---- simulation worker ----
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 let groundH = new Float32Array(N * N); // latest ground heights, for tapping
+let groundD = new Float32Array(N * N); // latest soil depths, for where houses can stand
 let pending = null;                     // newest snapshot not yet drawn
 let springsKey = '';
 
 function useTerrain(t) {
-  groundH = t.H;
+  groundH = t.H; groundD = t.D;
   setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T); setGrid(tex.works, t.works);
 }
 

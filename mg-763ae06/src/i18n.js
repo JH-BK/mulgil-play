@@ -41,7 +41,7 @@ export const TEXT = {
 };
 
 function spellName(wet, warm, n) {
-  const w = (wet - 1) / 0.25, t = warm / 0.6;     // how far each swing is from normal
+  const w = (wet - 1) / 0.15, t = warm / 0.6;     // how far each swing is from normal
   if (Math.max(Math.abs(w), Math.abs(t)) < 0.6) return n[4];
   return Math.abs(w) >= Math.abs(t) ? (w > 0 ? n[0] : n[1]) : (t > 0 ? n[2] : n[3]);
 }

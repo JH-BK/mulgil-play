@@ -72,7 +72,7 @@ export class Villages {
       if (QY[i] > maxQ) maxQ = QY[i];
       if (WY[i] > 0.03) wet++;
       forest += T[i];
-      if (D[i] < 0.03) rock++;
+      if (D[i] < 0.03 * k) rock++;
       if (QY[i] > 0.02) {
         silt += F[i];
         const sl = Math.sqrt((H[i + 1] - H[i - 1]) ** 2 + (H[i + N] - H[i - N]) ** 2) * 0.5;
@@ -159,29 +159,34 @@ export class Villages {
   get people() { let p = 0; for (const v of this.list) if (!v.ruinSince && !v.gone) p += v.pop; return Math.round(p); }
   get alive() { let c = 0; for (const v of this.list) if (!v.ruinSince && !v.gone) c++; return c; }
 
-  // Called every simulation step: cheap flood check on the village cells only.
   // Called every simulation step: cheap flood check over each village's houses (its centre and
-  // four points around it), so water drawn over a village is a flood in its story too.
+  // four points around it), so water drawn over a village is a flood in its story too. Only water
+  // where there usually is none counts: a point that lies in the river bed itself is not a flood.
   watch() {
-    const { W, N } = this.w;
+    const { W, WY, N } = this.w, deep = 0.015 * this.k;
     for (const v of this.list) {
       if (v.ruinSince || this.hit.has(v.id)) continue;
       const r = Math.max(1, Math.round((0.8 + Math.sqrt(v.pop) * 0.15) * this.k));
       for (const [dx, dy] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
         const x = Math.min(N - 2, Math.max(1, v.x + dx)), y = Math.min(N - 2, Math.max(1, v.y + dy));
-        if (W[y * N + x] > 0.03) { this.hit.add(v.id); break; } // about a metre or more of water
+        const i = y * N + x;
+        if (W[i] > deep && WY[i] < 0.005) { this.hit.add(v.id); break; } // half a metre where it is usually dry
       }
     }
   }
 
   // A village whose ground has become water most of the time (the river moved onto it, a lake
-  // rose) moves to the nearest good dry ground; if there is none, its people go to a neighbour.
-  relocate(v) {
+  // rose), or that floods nearly every other year (four floods in ten years), moves to the
+  // nearest good dry ground; if there is none, its people go to a neighbour. A village that
+  // floods now and then stays (and may raise a levee).
+  relocate(v, years) {
     const { N, WY } = this.w;
-    if (WY[v.y * N + v.x] < 0.02) return;
+    const often = (v.floodYears || []).filter((y) => years - y < 10).length >= 4;
+    if (WY[v.y * N + v.x] < 0.02 && !often) return;
     const i = this.best(v.x, v.y, 2 * this.k, 10 * this.k, 3 * this.k, v);
     if (i >= 0) {
       v.x = i % N; v.y = (i / N) | 0;
+      v.floodYears = []; // a new site, a new record
       this.note(v, 'moved');
     } else {
       const to = this.nearest(v, 20 * this.k);
@@ -239,7 +244,7 @@ export class Villages {
     // The first settlers arrive once the rivers have settled into their beds and a few floods
     // have shown where not to build; again later if every village has been lost.
     if (years > 6 && this.alive === 0 && (this.list.length === 0 || w.rand() < 0.15 * dy)) this.found(3);
-    for (const v of this.list) if (!v.gone && !v.ruinSince) this.relocate(v);
+    for (const v of this.list) if (!v.gone && !v.ruinSince) this.relocate(v, years);
     for (const v of this.list) if (!v.gone) this.live(v, dy, years);
     this.gather(dy, years);
     this.spread(dy, years);
@@ -285,7 +290,7 @@ export class Villages {
         dist[i] = access;
         const slope = Math.sqrt((H[i + 1] - H[i - 1]) ** 2 + (H[i + N] - H[i - N]) ** 2) * 0.5;
         const flat = Math.max(0, 1 - slope / 0.5);
-        const soil = Math.min(1, 0.3 + D[i] * 2.5 + F[i] * 0.4); // D is metres-thin: 0.25 is ~9 m
+        const soil = Math.min(1, 0.3 + D[i] / this.k * 2.5 + F[i] * 0.4); // D / k is metres-thin: 0.25 is ~9 m
         const wet = WY[i] > 0.005 || QY[i] > 0.004 ? 0 : 1; // not on ground that is usually wet
         const safe = Math.max(0, 1 - FY[i] * 4);
         const cold = H[i] > top * 0.7 ? 0.3 : 1; // high ground is a hard place to live
@@ -379,15 +384,18 @@ export class Villages {
     v.cap = this.capacity(v.x, v.y) * (0.7 + 0.3 * wood);
     // Logistic growth toward what the land can feed. Above it, people drift away: at most 15% a
     // year, so one dry year thins a village instead of wiping it out.
-    const r = 0.25;     // about 3 years to double while there is plenty of room
+    // About 9 years to double while there is plenty of room: newcomers keep arriving on top of the
+    // villagers' own children (old farming villages grew 1-3% a year on their own).
+    const r = 0.08;
     if (v.pop < v.cap) v.pop += r * v.pop * (1 - v.pop / v.cap) * dy;
     else v.pop -= Math.min(v.pop - v.cap, 0.15 * v.pop * dy);
-    // a flood takes a fifth of the people; a village counts at most one flood a year
+    // a flood costs a tenth of the people (drowned, or gone with their fields and houses); a
+    // village counts at most one flood a year
     if (this.hit.has(v.id) && !(years - (v.lastFlood ?? -9) < 1)) {
       v.lastFlood = years;
       (v.floodYears ||= []).push(years);
-      const lost = Math.round(v.pop * 0.2);
-      v.pop *= 0.8;
+      const lost = Math.round(v.pop * 0.1);
+      v.pop *= 0.9;
       v.floods++;
       this.events.push({ year: Math.floor(years) + 1, kind: 'flood', id: v.id });
       this.note(v, 'flood', { lost });
@@ -439,7 +447,7 @@ export class Villages {
       if (cells.length >= 3) { w.raiseLevee(cells); v.levee = years; this.note(v, 'levee'); }
       else v.levee = -1; // no river close enough to bank
     }
-    const dry = (v.water === 'well' && years - (v.wellSince ?? years) > 8) || (w.clim.wet < 0.8 && (v.acc ?? 1) < 0.5);
+    const dry = (v.water === 'well' && years - (v.wellSince ?? years) > 8) || (w.clim.wet < 0.88 && (v.acc ?? 1) < 0.5);
     if (v.water !== 'well') v.wellSince = undefined; else v.wellSince ??= years;
     if (dry && !(v.weir > 0) && !(v.weir < 0 && years + v.weir < 20)) {
       // the best stream within reach: enough flow, a little above the village, narrow enough
