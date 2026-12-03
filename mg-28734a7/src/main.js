@@ -22,7 +22,7 @@ const camera = new THREE.PerspectiveCamera(42, 1, 0.5, N * 6);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI * 0.47;
-controls.minDistance = N * 0.25;
+controls.minDistance = N * 0.06; // close enough to see the houses of a village
 controls.maxDistance = N * 5;
 controls.target.set(0, TOP * 0.25, 0);
 
@@ -58,10 +58,10 @@ function gridTexture() {
   t.needsUpdate = true;
   return t;
 }
-const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture() };
+const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture() };
 function setGrid(t, data) { t.image.data.set(data); t.needsUpdate = true; }
 const gridUniforms = {
-  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T },
+  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field },
   tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd },
   uN: { value: N }, uC: { value: C }, uTop: { value: TOP }, uDetail: { value: 0.35 * N / 192 },
 };
@@ -72,7 +72,7 @@ const NOISE = `
     return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
   }`;
 const GRID = NOISE + `
-  uniform sampler2D tH, tSoil, tFert, tTree, tDep, tVis, tSpd;
+  uniform sampler2D tH, tSoil, tFert, tTree, tField, tDep, tVis, tSpd;
   uniform float uN, uC, uTop, uDetail;
   float fetchG(sampler2D t, ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(int(uN) - 1)), 0).r; }
   float lin(sampler2D t, vec2 g) {
@@ -111,10 +111,11 @@ const GRID = NOISE + `
   }`;
 // Both looks share these vertex shaders; only the colouring differs.
 const TERRAIN_VS = GRID + `
-  varying float vH, vSoil, vFert, vTree, vWet, vDist; varying vec3 vN; varying vec2 vXZ;
+  varying float vH, vSoil, vFert, vTree, vWet, vField, vDist; varying vec3 vN; varying vec2 vXZ;
   void main() {
     vec2 g = position.xz + uC;
     vTree = lin(tTree, g);
+    vField = lin(tField, g);
     vWet = lin(tVis, g);
     float soil, fert;
     vec4 h = groundAt(g, soil, fert);
@@ -211,7 +212,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
     uniform float uMaxH, uSnow, uScale; uniform vec3 uLight, uSky; uniform vec2 uFog;
-    varying float vH, vSoil, vFert, vTree, vWet, vDist; varying vec3 vN; varying vec2 vXZ;
+    varying float vH, vSoil, vFert, vTree, vWet, vField, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
       vec3 n = normalize(vN);
       float t = clamp(vH / uMaxH, 0.0, 1.0);
@@ -240,6 +241,20 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       vec3 woods = forest * (0.9 + c0 * 0.16);
       // groves: thin cover reads as meadow with scattered trees, dense cover as woods
       col = mix(col, woods, smoothstep(0.35, 0.85, vTree + (nz - 0.5) * 0.35));
+      // farmland around villages: a patchwork of plots, each with its own crop and furrow direction
+      float fld = smoothstep(0.15, 0.55, vField);
+      if (fld > 0.0) {
+        vec2 bq = vXZ * uScale / 1.4;
+        vec2 plot = floor(bq);
+        float r1 = hash(plot), r2 = hash(plot + 7.13);
+        float fa = r1 * 3.1416;
+        float furrow = 0.5 + 0.5 * sin(dot(vXZ * uScale, vec2(cos(fa), sin(fa))) * 11.0);
+        vec3 crop = r2 < 0.35 ? vec3(0.83, 0.76, 0.43) : r2 < 0.7 ? vec3(0.60, 0.73, 0.37) : vec3(0.71, 0.77, 0.45);
+        crop *= 0.9 + 0.13 * furrow * near;
+        vec2 fb = abs(fract(bq) - 0.5);
+        crop *= 1.0 - 0.18 * smoothstep(0.44, 0.5, max(fb.x, fb.y)) * near; // hedges between plots
+        col = mix(col, crop, fld * 0.9);
+      }
       float rk = smoothstep(0.3, 0.5, slope + (nz - 0.5) * 0.15);
       rk = max(rk, (1.0 - smoothstep(0.012, 0.04, vSoil)) * 0.85);
       rk = max(rk, smoothstep(0.7, 0.92, t) * 0.6);
@@ -394,6 +409,99 @@ function hash(a, b) { // small deterministic random in 0..1
 }
 
 let waterSeen = new Float32Array(N * N); // latest drawn water (visibility), for houses and roads
+
+// ---- houses (natural look): small 3D houses along a street, fields around ----
+const MAX_HOUSES = 3000;
+const bodyGeo = new THREE.BoxGeometry(1, 0.55, 0.7).translate(0, 0.275, 0);
+const roofGeo = (() => {
+  // a gable roof, ridge along x, with a little overhang at the eaves
+  const L = 0.58, W = 0.44, a = 0.55, b = 0.9;
+  const p = [
+    -L, a, -W, L, a, -W, L, b, 0, -L, a, -W, L, b, 0, -L, b, 0,
+    -L, a, W, -L, b, 0, L, b, 0, -L, a, W, L, b, 0, L, a, W,
+    -L, a, -W, -L, b, 0, -L, a, W, L, a, -W, L, a, W, L, b, 0,
+  ];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+  g.computeVertexNormals();
+  return g;
+})();
+const houseMat = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
+const bodies = new THREE.InstancedMesh(bodyGeo, houseMat, MAX_HOUSES);
+const roofs = new THREE.InstancedMesh(roofGeo, houseMat.clone(), MAX_HOUSES);
+bodies.count = roofs.count = 0;
+bodies.frustumCulled = roofs.frustumCulled = false;
+const houseGroup = new THREE.Group();
+houseGroup.add(bodies, roofs);
+scene.add(houseGroup);
+const ROOF_STYLES = [
+  [0.70, 0.31, 0.22], // tiles
+  [0.42, 0.45, 0.50], // slate
+  [0.74, 0.62, 0.40], // thatch
+];
+
+// Where a village's houses go: along a main street that follows the contour (so it runs level
+// across a slope), with a cross street once the village is big. Slots nearest the centre fill
+// first; slots in water or on steep ground are skipped.
+function layoutVillage(id, x, y, pop, out, streets) {
+  const k = N / 192, hs = 0.75 * k;           // a house is about 0.75 cells long (drawn larger than life)
+  const hx = (xx, yy) => heightAt(xx - C, yy - C);
+  const gx = hx(x + 1, y) - hx(x - 1, y), gz = hx(x, y + 1) - hx(x, y - 1);
+  const ang = Math.abs(gx) + Math.abs(gz) > 0.02 * k ? Math.atan2(gz, gx) + Math.PI / 2 : hash(id, 7) * Math.PI;
+  const n = Math.max(3, Math.min(60, Math.round(pop / 3.5)));
+  const L = (1.0 + Math.sqrt(pop) * 0.32) * k;
+  const lines = [[ang, L]];
+  if (pop > 60) lines.push([ang + Math.PI / 2 + (hash(id, 8) - 0.5) * 0.5, L * 0.65]);
+  const slots = [];
+  for (const [a, len] of lines) {
+    const dx = Math.cos(a), dz = Math.sin(a);
+    for (let row = 1; row <= 2; row++) for (let t = -len; t <= len; t += hs * 1.15) for (const side of [-1, 1]) {
+      const off = side * hs * (0.75 + (row - 1) * 1.1);
+      slots.push({ x: x + dx * t - dz * off, y: y + dz * t + dx * off, a, d: Math.abs(t) + (row - 1) * len * 0.7 });
+    }
+    streets.push([x - dx * len, y - dz * len, x + dx * len, y + dz * len]);
+  }
+  slots.sort((p, q) => p.d - q.d);
+  let placed = 0;
+  const mine = [];
+  for (const sl of slots) {
+    if (placed >= n) break;
+    // no two houses on top of each other (where the streets cross, or rows meet)
+    if (mine.some((o) => Math.hypot(o.x - sl.x, o.y - sl.y) < hs * 0.95)) continue;
+    if (sl.x < 1 || sl.y < 1 || sl.x > N - 2 || sl.y > N - 2) continue;
+    if (waterSeen[Math.round(sl.y) * N + Math.round(sl.x)] > 0.07) continue;
+    const slope = Math.abs(hx(sl.x + 0.5, sl.y) - hx(sl.x - 0.5, sl.y)) + Math.abs(hx(sl.x, sl.y + 0.5) - hx(sl.x, sl.y - 0.5));
+    if (slope > 0.6 * k) continue;
+    const j = placed++;
+    mine.push(sl);
+    out.push({ x: sl.x + (hash(id, j + 500) - 0.5) * 0.25 * hs, y: sl.y + (hash(id, j + 600) - 0.5) * 0.25 * hs,
+      a: sl.a + (hash(id, j + 700) - 0.5) * 0.3, s: hs * (0.85 + hash(id, j + 800) * 0.35), id, j });
+  }
+}
+
+// Fields: flat, dry, not rocky ground within a village's field circle (as the model keeps open)
+function drawFields(alive) {
+  const f = tex.field.image.data;
+  f.fill(0);
+  const k = N / 192;
+  for (const [id, x, y, pop] of alive) {
+    // an uneven edge: the reach of the fields wobbles with direction, different for each village
+    const p1 = hash(id, 41) * 6.28, p2 = hash(id, 42) * 6.28, p3 = hash(id, 43) * 6.28;
+    const reach = (a) => 0.8 + 0.22 * Math.sin(2 * a + p1) + 0.15 * Math.sin(3 * a + p2) + 0.1 * Math.sin(5 * a + p3);
+    const rf = (1.5 + Math.sqrt(pop) * 0.25) * k * 1.4, r = Math.ceil(rf * 1.5);
+    for (let yy = y - r; yy <= y + r; yy++) for (let xx = x - r; xx <= x + r; xx++) {
+      if (xx < 1 || yy < 1 || xx > N - 2 || yy > N - 2) continue;
+      const d = Math.hypot(xx - x, yy - y) / (rf * reach(Math.atan2(yy - y, xx - x)));
+      if (d > 1) continue;
+      const i = yy * N + xx;
+      if (waterSeen[i] > 0.05) continue;
+      const slope = Math.abs(groundH[i + 1] - groundH[i - 1]) + Math.abs(groundH[i + N] - groundH[i - N]);
+      if (slope > 0.5 * k) continue;
+      f[i] = Math.max(f[i], Math.min(1, (1 - d) * 3));
+    }
+  }
+  tex.field.needsUpdate = true;
+}
 let villagesAt = 0;
 function drawVillages(list) {
   const key = list.map((v) => v.join(',')).join(';');
@@ -437,6 +545,42 @@ function drawVillages(list) {
   lightGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
   lightGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
   lightGeo.setAttribute('aKind', new THREE.Float32BufferAttribute(kind, 1));
+  // houses and streets for the natural look
+  const homes = [], streets = [];
+  for (const [id, x, y, pop, ruin] of list) {
+    if (ruin) {
+      for (let j = 0; j < 3; j++) homes.push({ x: x + (hash(id, j) - 0.5) * 2 * k, y: y + (hash(id, j + 9) - 0.5) * 2 * k,
+        a: hash(id, j + 3) * 3, s: 0.7 * k, id, j, ruin: true });
+    } else layoutVillage(id, x, y, pop, homes, streets);
+  }
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+  const p3 = new THREE.Vector3(), s3 = new THREE.Vector3(), wall = new THREE.Color(), roofC = new THREE.Color();
+  let h = 0;
+  for (const home of homes) {
+    if (h >= MAX_HOUSES) break;
+    q.setFromAxisAngle(up, -home.a);
+    p3.set(home.x - C, heightAt(home.x - C, home.y - C) - 0.05, home.y - C);
+    s3.set(home.s, home.ruin ? home.s * 0.45 : home.s, home.s);
+    m4.compose(p3, q, s3);
+    bodies.setMatrixAt(h, m4);
+    if (home.ruin) { s3.set(0, 0, 0); m4.compose(p3, q, s3); }
+    roofs.setMatrixAt(h, m4);
+    const v = hash(home.id, home.j + 900);
+    if (home.ruin) wall.setRGB(0.55, 0.53, 0.5);
+    else wall.setRGB(0.92 - v * 0.08, 0.89 - v * 0.08, 0.83 - v * 0.06);
+    bodies.setColorAt(h, wall);
+    // each village mostly one roof style, with a few others mixed in
+    const style = hash(home.id, 31) < 0.8 ? Math.floor(hash(home.id, 32) * 3) : Math.floor(v * 3);
+    const [r, g, b] = ROOF_STYLES[hash(home.id, home.j + 950) < 0.85 ? style : (style + 1) % 3];
+    roofC.setRGB(r * (0.9 + v * 0.2), g * (0.9 + v * 0.2), b * (0.9 + v * 0.2));
+    roofs.setColorAt(h, roofC);
+    h++;
+  }
+  bodies.count = roofs.count = h;
+  bodies.instanceMatrix.needsUpdate = roofs.instanceMatrix.needsUpdate = true;
+  if (bodies.instanceColor) bodies.instanceColor.needsUpdate = true;
+  if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
+  drawFields(list.filter((v) => !v[4]));
   // roads: each living village to its nearest living neighbour within reach, draped on the ground
   const alive = list.filter((v) => !v[4]);
   const seg = [], done = new Set();
@@ -468,6 +612,15 @@ function drawVillages(list) {
       px = nx; py = ny;
     }
   }
+  for (const [x0, y0, x1, y1] of streets) {
+    const steps = Math.max(2, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
+    let px = x0, py = y0;
+    for (let t = 1; t <= steps; t++) {
+      const nx = x0 + (x1 - x0) * t / steps, ny = y0 + (y1 - y0) * t / steps;
+      if (!wet(px, py) && !wet(nx, ny)) seg.push(px - c, ground(px, py) + 0.25, py - c, nx - c, ground(nx, ny) + 0.25, ny - c);
+      px = nx; py = ny;
+    }
+  }
   roads.geometry.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
 }
 
@@ -492,7 +645,17 @@ function useSnapshot(m) {
   // ?pick opens the story of the largest village once there is one (for screenshots)
   if (params.has('pick') && !picked && !storyKey && villageList.length) {
     const big = villageList.filter((v) => !v[4]).sort((a, b) => b[3] - a[3])[0];
-    if (big) { picked = big[0]; worker.postMessage({ type: 'select', id: picked }); }
+    if (big) {
+      picked = big[0]; worker.postMessage({ type: 'select', id: picked });
+      // with ?zoom as well, look at that village (for close-up screenshots)
+      if (params.has('zoom')) {
+        const to = new THREE.Vector3(big[1] - C, groundH[big[2] * N + big[1]], big[2] - C);
+        const back = new THREE.Vector3(0.35, 1, 0.75).normalize().multiplyScalar(N * 1.4 / (+params.get('zoom') || 1));
+        controls.target.copy(to);
+        camera.position.copy(to).add(back);
+        controls.update();
+      }
+    }
   }
   if (picked) showStory(m.story);
   // snowline follows the slow climate: lower in cold spells, higher in warm ones
@@ -664,6 +827,10 @@ function applyLook(name) {
   scene.background = L.bg;
   slab.material.color.setHex(L.slab);
   lightMat.uniforms.uDay.value = L.day;
+  // natural look: little houses up close, roof dots from afar (see the frame loop); simulation
+  // look: lights
+  houseGroup.visible = !!L.day;
+  lights.visible = !L.day;
   // lights add up at night; roofs by day are solid and hide what is under them
   lightMat.blending = L.day ? THREE.NormalBlending : THREE.AdditiveBlending;
   lightMat.depthWrite = !!L.day;
@@ -824,6 +991,12 @@ renderer.setAnimationLoop((now) => {
   // haze starts a little behind the middle of the map and thickens toward the far edge,
   // however close or far the camera is
   const camDist = camera.position.distanceTo(controls.target);
+  // natural look: real little houses only when close enough to see them; from afar, roof dots
+  if (look === 'natural') {
+    const close = camDist < N * 1.1;
+    houseGroup.visible = close;
+    lights.visible = !close;
+  }
   naturalTerrainMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
   naturalWaterMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
   renderer.render(scene, camera);
