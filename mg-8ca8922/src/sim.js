@@ -253,7 +253,9 @@ export class World {
     this.springs = [];
     this.stones = [];               // { x, y, year } boulders the player has placed
     this.touches = TOUCH_MAX;       // light touches left; one comes back every TOUCH_YEARS
-    this.clouds = [];
+    this.clouds = [];               // { x, y, r, power, speed, drift, id, kind: 0 ordinary, 1 great storm, 2 called }
+    this.cloudId = 0;
+    this.rains = [];                // { x, y, time } rain the player has called
     this.erosion = true;
     this.terrainDirty = false;
     this.time = 0;
@@ -359,10 +361,12 @@ export class World {
     this.terrainDirty = true;
   }
 
-  // A slow, heavy rain cloud right over a spot (about 25 cm of rain where it passes), drifting off
-  // with the wind like any other.
+  // A heavy rain cloud that stays over a spot for about nine seconds (a week and a half) and then
+  // is spent: about 25 cm of rain in the middle. (It used to drift off with the wind, but at this
+  // speed of time that carried it across the map before anyone could see it raining.)
   callRain(x, y) {
-    this.clouds.push({ x, y, r: 14 * this.k, power: 4, speed: 3 * this.k, drift: 0 });
+    this.clouds.push({ x, y, r: 14 * this.k, power: 4, speed: 0, drift: 0, id: ++this.cloudId, kind: 2, life: 9 });
+    this.rains.push({ x, y, time: this.time });
   }
 
   // Clouds blow in from upwind, drift across and rain more over high ground.
@@ -390,6 +394,7 @@ export class World {
         power: (0.5 + this.rand()) * (great ? 3 : 1),
         speed: (6 + this.rand() * 6) * this.k * (great ? 0.5 : 1),
         drift: (this.rand() - 0.5) * 0.6,
+        id: ++this.cloudId, kind: great ? 1 : 0,
       });
     }
     for (const c of this.clouds) {
@@ -416,7 +421,8 @@ export class World {
       }
     }
     // A cloud is gone once it has blown past the far side.
-    this.clouds = this.clouds.filter((c) => (c.x - N / 2) * wind.x + (c.y - N / 2) * wind.y < N * 0.5 + c.r + 2);
+    for (const c of this.clouds) if (c.life !== undefined) c.life -= dt;
+    this.clouds = this.clouds.filter((c) => (c.life === undefined ? (c.x - N / 2) * wind.x + (c.y - N / 2) * wind.y < N * 0.5 + c.r + 2 : c.life > 0));
   }
 
   step(dt) {

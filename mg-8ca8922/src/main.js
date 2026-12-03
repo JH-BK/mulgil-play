@@ -189,6 +189,23 @@ const WATER_VS = GRID + `
   }`;
 
 const LIGHT = new THREE.Vector3(-0.55, 0.7, -0.45).normalize();
+// cloud shadows: up to 16 clouds (world x, z, radius, strength), filled in each frame (see clouds)
+const MAX_SHADOWS = 16;
+const cloudShadows = { value: Array.from({ length: MAX_SHADOWS }, () => new THREE.Vector4(0, 0, 0, 0)) };
+// darkening under the clouds, for the natural-look fragment shaders (world x, z in vXZ)
+const SHADOW_FN = `
+  uniform vec4 uShadows[${MAX_SHADOWS}];
+  float cloudShade(vec2 xz) {
+    float s = 0.0;
+    for (int i = 0; i < ${MAX_SHADOWS}; i++) {
+      vec4 c = uShadows[i];
+      if (c.w <= 0.0) continue;
+      float d = length(xz - c.xy) / c.z;
+      s = max(s, c.w * (1.0 - smoothstep(0.35, 1.0, d)));
+    }
+    return s;
+  }
+`;
 
 const terrainMat = new THREE.ShaderMaterial({
   uniforms: { ...gridUniforms, uMaxH: { value: TOP }, uContour: { value: 2.5 * N / 192 }, uLight: { value: LIGHT } },
@@ -255,12 +272,12 @@ const SKY = new THREE.Color(0xdce9ef);
 const naturalTerrainMat = new THREE.ShaderMaterial({
   uniforms: {
     ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
-    uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N },
+    uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N }, uShadows: cloudShadows,
   },
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
     uniform float uMaxH, uSnow, uScale, uN, uC; uniform sampler2D tVis, tLine;
-    ` + WATER_AT + ` uniform vec3 uLight, uSky; uniform vec2 uFog;
+    ` + WATER_AT + SHADOW_FN + ` uniform vec3 uLight, uSky; uniform vec2 uFog;
     varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
       float wetF = waterAt(vXZ + uC); // drawn water at this pixel
@@ -351,6 +368,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       vec3 lit = col * (0.46 + 0.72 * d) + vec3(0.03, 0.05, 0.08) * n.y;
       lit *= 0.95 + nz * 0.1;
       lit *= 1.0 - 0.22 * clamp(vCav, 0.0, 1.0) + 0.08 * clamp(-vCav, 0.0, 1.0);
+      lit *= 1.0 - 0.45 * cloudShade(vXZ);  // under a cloud
       float haze = smoothstep(uFog.x, uFog.y, vDist);
       gl_FragColor = vec4(mix(lit, uSky, haze * 0.35), 1.0);
     }`,
@@ -360,12 +378,12 @@ const naturalWaterMat = new THREE.ShaderMaterial({
   depthWrite: false,
   // water lying almost on the ground wins the depth test instead of flickering with it
   polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
-  uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) } },
+  uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uShadows: cloudShadows },
   vertexShader: WATER_VS,
   fragmentShader: NOISE + `
     uniform vec3 uLight, uSky; uniform float uTime, uN, uC; uniform vec2 uFog;
     uniform sampler2D tVis, tLine;
-    ` + WATER_AT + `
+    ` + WATER_AT + SHADOW_FN + `
     varying float vS, vDist; varying vec3 vN, vView, vPos;
     // a ripple height: two layers of smooth noise drifting different ways, so there is no
     // repeating pattern (sines along x and z made a grid of bright dots on open water)
@@ -392,6 +410,7 @@ const naturalWaterMat = new THREE.ShaderMaterial({
       float spec = pow(max(dot(reflect(-uLight, n), vView), 0.0), 80.0);
       float fres = pow(1.0 - max(dot(n, vView), 0.0), 4.0);
       col = mix(col, uSky * 0.95, fres * 0.5) + spec * 0.35;
+      col *= 1.0 - 0.4 * cloudShade(vPos.xz);  // under a cloud
       float haze = smoothstep(uFog.x, uFog.y, vDist);
       // a crisp edge (about a pixel wide whatever the distance) with a thin light rim where it
       // meets the land; shallow water still lets the ground show through
@@ -421,40 +440,129 @@ scene.add(springGroup);
 const springMat = new THREE.MeshBasicMaterial({ color: 0xe8fbff });
 const ringMat = new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, side: THREE.DoubleSide });
 
-// Clouds: soft discs floating over the map, drawn from the model's cloud list each frame.
-const cloudTex = (() => {
+// ---- clouds and rain ----
+// Each cloud is a cluster of soft puffs: sprites that face the camera, white on top and greyer
+// underneath, laid out from the cloud's id so it keeps its shape as it drifts. Under it the ground
+// darkens a little (the natural-look shaders read the cloud list, offset away from the sun), and
+// rain falls from it in streaks. A great storm (a typhoon or a stalled monsoon front) is bigger and
+// darker and rains harder; rain the player called is a heavy grey cloud. Up close the clouds thin
+// out so they do not hide the land; the shadows and the rain stay.
+const puffTex = (() => {
+  // a cumulus heap: several round lobes with solid middles and short soft edges, flat at the base
   const c = document.createElement('canvas');
   c.width = c.height = 128;
   const g = c.getContext('2d');
-  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  grad.addColorStop(0, 'rgba(255,255,255,1)');
-  grad.addColorStop(0.5, 'rgba(255,255,255,0.55)');
-  grad.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = grad;
+  const lobe = (x, y, r) => {
+    const grad = g.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.7, 'rgba(255,255,255,0.95)');
+    grad.addColorStop(0.9, 'rgba(255,255,255,0.4)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.beginPath(); g.arc(x, y, r, 0, 6.2832); g.fill();
+  };
+  lobe(64, 78, 40); lobe(38, 84, 26); lobe(90, 84, 28); lobe(52, 58, 26); lobe(78, 54, 24); lobe(64, 44, 20);
+  // shade the underside, and cut the base flat
+  g.globalCompositeOperation = 'source-atop';
+  const shade = g.createLinearGradient(0, 30, 0, 112);
+  shade.addColorStop(0, 'rgba(255,255,255,0)');
+  shade.addColorStop(1, 'rgba(105,115,130,0.6)');
+  g.fillStyle = shade;
   g.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(c);
+  g.globalCompositeOperation = 'destination-out';
+  const cut = g.createLinearGradient(0, 100, 0, 116);
+  cut.addColorStop(0, 'rgba(0,0,0,0)');
+  cut.addColorStop(1, 'rgba(0,0,0,1)');
+  g.fillStyle = cut;
+  g.fillRect(0, 100, 128, 28);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
 })();
 const cloudGroup = new THREE.Group();
 scene.add(cloudGroup);
-const cloudGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+const MAX_STREAKS = 2400;
+const rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_STREAKS * 6), 3));
+rainGeo.setDrawRange(0, 0);
+const rainMat = new THREE.LineBasicMaterial({ color: 0x9fb4c8, transparent: true, opacity: 0.45, depthWrite: false });
+const rain = new THREE.LineSegments(rainGeo, rainMat);
+rain.frustumCulled = false;
+rain.renderOrder = 5;
+scene.add(rain);
+let cloudList = [];
+const seenStorms = new Set();
+let lastStormNote = -1e9;   // one 'great storm' note per 15 s at most
+const CLOUD_Y = TOP + 14 * N / 192;
+// the sun's direction moves a shadow this far sideways for each unit of height
+const SUN_SHIFT = new THREE.Vector2(-LIGHT.x / LIGHT.y, -LIGHT.z / LIGHT.y);
 function drawClouds(cs) {
-  const c = (N - 1) / 2;
-  while (cloudGroup.children.length < cs.length) {
-    cloudGroup.add(new THREE.Mesh(cloudGeo, new THREE.MeshBasicMaterial({
-      map: cloudTex, transparent: true, depthWrite: false, color: 0xffffff })));
+  cloudList = cs;
+  for (const cl of cs) {
+    if (cl[5] === 1 && !seenStorms.has(cl[4])) {
+      seenStorms.add(cl[4]);
+      if (performance.now() - lastStormNote > 15000) { lastStormNote = performance.now(); toast(T.notes.greatStorm()); }
+    }
   }
-  cloudGroup.children.forEach((m, k) => {
-    const cl = cs[k];
-    m.visible = !!cl;
-    if (!cl) return;
-    const [x, y, r, power] = cl;
-    m.position.set(x - c, TOP + 14 * N / 192, y - c);
-    m.scale.setScalar(r * 1.25);
-    // fade in and out at the map edge so clouds do not pop
+}
+// called every frame: puffs follow the clouds, shadows and rain are laid out
+function updateClouds(now, camDist) {
+  const c = (N - 1) / 2, k = N / 192;
+  const up = Math.min(1, Math.max(0, (camDist - N * 0.45) / (N * 0.7)));  // thin out up close
+  let p = 0, sh = 0, st = 0;
+  const pos = rainGeo.attributes.position.array;
+  // rain the player called rains for about a second at this speed of time; its cloud is shown over
+  // the spot for about four seconds (1.6 years), fading, so the player can see it
+  const list = cloudList.filter((cl) => cl[5] !== 2);
+  for (const [, x, y, age] of recentRains) list.push([x, y, 15 * k, 4, 9e5 + x * 1000 + y, 2, Math.max(0, 1 - age / 1.6)]);
+  for (const cl of list) {
+    const [x, y, r, power, id, kind, alpha = 1] = cl;
     const edge = Math.min(x, y, N - x, N - y);
-    m.material.color.setHex(cloudLook[0]);
-    m.material.opacity = cloudLook[1] * Math.min(1, power) * Math.max(0, Math.min(1, (edge + r) / r));
-  });
+    const fade = Math.max(0, Math.min(1, (edge + r) / r)) * Math.min(1, alpha * 2.5);
+    if (fade <= 0) continue;
+    const heavy = kind === 1 ? 1 : kind === 2 ? 0.7 : Math.min(1, Math.max(0, (power - 0.8) / 0.8)) * 0.4;
+    // an ordinary rain system shows as a few scattered, clearly drawn heaps (a faint veil over the
+    // whole system read as fog); a great storm or called rain is one heavy, dark mass
+    const puffs = kind === 1 ? 14 : kind === 2 ? 8 : 6;
+    const base = (look === 'natural' ? (kind ? 0.8 : 0.6) : cloudLook[1] * (kind ? 4 : 2)) * fade * up;
+    const dark = kind ? 0.62 : 0.12 * heavy;
+    const col = look === 'natural' ? new THREE.Color().setRGB(1 - dark, 1 - dark * 0.92, 1 - dark * 0.8) : new THREE.Color(cloudLook[0]);
+    for (let j = 0; j < puffs; j++) {
+      let s = cloudGroup.children[p];
+      if (!s) { s = new THREE.Sprite(new THREE.SpriteMaterial({ map: puffTex, transparent: true, depthWrite: false })); cloudGroup.add(s); }
+      const a = hash(id, j) * 6.2832, d = Math.sqrt(hash(id, j + 20)) * 0.6 * r;
+      const size = kind ? (0.26 + 0.2 * hash(id, j + 40)) * r * (kind === 1 ? 1.2 : 1.7) : (0.12 + 0.1 * hash(id, j + 40)) * r;
+      s.position.set(x + Math.cos(a) * d - c, CLOUD_Y + (hash(id, j + 60) - 0.3) * 0.18 * r, y + Math.sin(a) * d - c);
+      s.scale.set(size * 2, size * 1.25, 1);
+      s.material.color.copy(col);
+      s.material.opacity = base * (0.7 + 0.3 * hash(id, j + 80));
+      s.visible = base > 0.01;
+      p++;
+    }
+    // the shadow, cast away from the sun
+    if (sh < MAX_SHADOWS) {
+      const lift = CLOUD_Y - TOP * 0.35;
+      cloudShadows.value[sh++].set(x - c + SUN_SHIFT.x * lift, y - c + SUN_SHIFT.y * lift, r * (kind ? 0.85 : 0.6), (kind ? 0.7 : 0.15) * fade);
+    }
+    // rain: streaks falling from the cloud base to the ground, harder from heavier clouds
+    const streaks = Math.round((14 + 50 * heavy) * Math.min(1.5, power) * fade);
+    for (let j = 0; j < streaks && st < MAX_STREAKS; j++) {
+      const a = hash(id, 100 + j) * 6.2832, d = Math.sqrt(hash(id, 300 + j)) * 0.75 * r;
+      const sx = x + Math.cos(a) * d, sy = y + Math.sin(a) * d;
+      if (sx < 1 || sy < 1 || sx > N - 2 || sy > N - 2) continue;
+      const ground = surfaceAt(sx, sy)[0], top = CLOUD_Y - 0.1 * r;
+      const ph = (now * 0.0006 * (1 + hash(id, 500 + j)) + hash(id, 700 + j)) % 1;
+      const yh = top - ph * (top - ground), len = 4 * k;
+      if (yh - len < ground) continue;
+      pos.set([sx - c, yh, sy - c, sx - c + 0.4 * k, yh - len, sy - c + 0.3 * k], st * 6);
+      st++;
+    }
+  }
+  for (; p < cloudGroup.children.length; p++) cloudGroup.children[p].visible = false;
+  for (let j = sh; j < MAX_SHADOWS; j++) cloudShadows.value[j].set(0, 0, 0, 0);
+  rainGeo.attributes.position.needsUpdate = true;
+  rainGeo.setDrawRange(0, st * 2);
+  rainMat.opacity = look === 'natural' ? 0.4 : 0.3;
 }
 
 // ---- villages: warm lights on the blue ground ----
@@ -819,6 +927,8 @@ function useSnapshot(m) {
   setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd); setGrid(tex.trace, b.trace); setGrid(tex.line, b.line);
   if (m.terrain) useTerrain(m.terrain);
   drawClouds(m.clouds);
+  if (m.touchLog) updateTouchLog(m.touchLog);
+  if (m.notes) for (const [key, y] of m.notes) toast(T.notes[key]?.(y));
   drawVillages(m.villages);
   villageList = m.villages;
   // ?pick opens the story of the largest village once there is one (for screenshots)
@@ -896,6 +1006,102 @@ function rebuildSprings(list, stones = []) {
     ring.position.set(x - c, h + 0.3, y - c);
     springGroup.add(dot, ring);
   }
+}
+
+// ---- touches: what the player did, drawn so it can be seen ----
+// A new touch plays a short animation (a stone drops in and splashes or raises dust; called rain,
+// a spring or a planting sends out a ring as wide as what it reaches). Planted trees show as
+// saplings that grow for about 25 years, until the forest itself shows. What came of a touch is
+// told in short notes (see followTouches in worker.js).
+const saplingGeo = new THREE.ConeGeometry(0.5, 1.5, 6).translate(0, 0.75, 0);
+const MAX_SAPLINGS = 800;
+const saplings = new THREE.InstancedMesh(saplingGeo, new THREE.MeshLambertMaterial({ color: 0x3f7a3c }), MAX_SAPLINGS);
+saplings.count = 0;
+saplings.frustumCulled = false;
+scene.add(saplings);
+const effectGroup = new THREE.Group();
+scene.add(effectGroup);
+const effectRing = new THREE.RingGeometry(0.85, 1, 48).rotateX(-Math.PI / 2);
+const effects = [];       // { kind, x, y, t0, objs }
+const seenTouches = new Set();
+let firstLog = true;
+let recentRains = [];   // [kind, x, y, age] of rain called less than 1.6 years ago
+function updateTouchLog(log) {
+  const k = N / 192;
+  for (const [kind, x, y, age] of log) {
+    const key = `${kind}:${x}:${y}`;
+    if (seenTouches.has(key)) continue;
+    seenTouches.add(key);
+    if (!firstLog && age < 0.5) effects.push({ kind, x, y, t0: performance.now(), objs: null });
+  }
+  firstLog = false;
+  recentRains = log.filter((t) => t[0] === 1 && t[3] < 1.6);
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), p3 = new THREE.Vector3(), s3 = new THREE.Vector3();
+  let n = 0;
+  for (const [kind, x, y, age] of log) {
+    if (kind !== 2 || age > 35) continue;
+    const grow = (0.1 + 0.3 * Math.min(1, age / 25)) * k;
+    for (let j = 0; j < 26 && n < MAX_SAPLINGS; j++) {
+      const a = hash(x * 7 + y, j) * 6.2832, d = Math.sqrt(hash(y * 7 + x, j + 50)) * 3 * k;
+      const px = x + Math.cos(a) * d, py = y + Math.sin(a) * d;
+      if (px < 1 || py < 1 || px > N - 2 || py > N - 2) continue;
+      if (waterSeen[Math.round(py) * N + Math.round(px)] > 0.07) continue;
+      const sz = grow * (0.7 + 0.6 * hash(x + j, y));
+      p3.set(px - C, surfaceAt(px, py)[0] - 0.05 * sz, py - C);
+      s3.set(sz, sz, sz);
+      m4.compose(p3, q, s3);
+      saplings.setMatrixAt(n++, m4);
+    }
+  }
+  saplings.count = n;
+  saplings.instanceMatrix.needsUpdate = true;
+}
+function updateEffects(now) {
+  const k = N / 192;
+  for (let e = effects.length - 1; e >= 0; e--) {
+    const fx = effects[e], t = (now - fx.t0) / 1000;
+    const gx = fx.x - C, gz = fx.y - C, ground = surfaceAt(fx.x, fx.y)[0];
+    if (!fx.objs) {
+      const color = fx.kind === 2 ? 0x6fbf5a : fx.kind === 0 && waterSeen[fx.y * N + fx.x] <= 0.07 ? 0xb59e78 : 0xbfe6ff;
+      const ring = new THREE.Mesh(effectRing, new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }));
+      ring.renderOrder = 6;
+      const rock = fx.kind === 0 ? new THREE.Mesh(stoneGeo, stoneMat) : null;
+      fx.objs = [ring, rock].filter(Boolean);
+      effectGroup.add(...fx.objs);
+    }
+    const [ring, rock] = fx.objs;
+    // a stone falls for 0.6 s, then the ring goes out; the others start with the ring
+    const fall = fx.kind === 0 ? 0.6 : 0;
+    if (rock) {
+      const f = Math.min(1, t / fall), r = 2.2 * k;
+      rock.scale.set(r * 1.2, r * 0.8, r);
+      rock.rotation.set(t * 3, t * 2, 0);
+      rock.position.set(gx, ground + r * 0.5 + (1 - f * f) * 30 * k, gz);
+      rock.visible = f < 1;
+    }
+    const reach = (fx.kind === 1 ? 14 : fx.kind === 2 ? 3 : 4) * k * (fx.kind === 3 ? 1.5 : 1.2);
+    const rt = Math.max(0, (t - fall) / 1.4);
+    ring.visible = t >= fall;
+    ring.position.set(gx, ground + 0.3 * k, gz);
+    ring.scale.setScalar(Math.max(0.01, reach * (1 - (1 - Math.min(1, rt)) ** 2)));
+    ring.material.opacity = 0.85 * (1 - Math.min(1, rt));
+    if (rt >= 1) {
+      for (const o of fx.objs) { effectGroup.remove(o); if (o !== rock) o.material.dispose(); }
+      effects.splice(e, 1);
+    }
+  }
+}
+// short notes at the top of the screen, a few at a time, each fading after a few seconds
+const toastBox = document.getElementById('toast');
+function toast(text) {
+  if (!text || !toastBox) return;
+  const d = document.createElement('div');
+  d.className = 'note';
+  d.textContent = text;
+  toastBox.appendChild(d);
+  while (toastBox.children.length > 3) toastBox.firstChild.remove();
+  setTimeout(() => d.classList.add('gone'), 6500);
+  setTimeout(() => d.remove(), 7600);
 }
 
 // ---- UI ----
@@ -1179,6 +1385,8 @@ renderer.setAnimationLoop((now) => {
   }
   naturalTerrainMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
   naturalWaterMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
+  updateClouds(now, camDist);
+  updateEffects(now);
   renderer.render(scene, camera);
   frame++;
   if (perf) {

@@ -60,9 +60,16 @@ function buffers() {
 //    shoreline follows the shape of the land.
 const TAU = 30;           // flow averaged over about a year (1 year = 30 s): rivers hold their course
 const TAU_W = 3;          // depth averaged over about five weeks: floods still show, a passing cloud does not
+// Where the player has just acted (a spring, rain they called), rivers are drawn from the flow of
+// the last couple of weeks instead of the year, along the way the water will run from there: a
+// new spring's stream runs down within seconds and called rain swells the streams below it, while
+// the rest of the map stays calm.
+const TAU_FAST = 1.5;
+const FOCUS_YEARS = 1.5;  // how long after called rain its streams are drawn this way
 const REF_CELL = 1500 / 42; // metres in a cell of the reference grid (the highest peak is ~1,500 m)
 const EDGE = 0.07;        // the drawn shore: where the smoothly interpolated value crosses this
 let slowQ = null, slowW = null, slowFx = null, slowFy = null, line = null, lastTime = 0;
+let fastQ = null, fastFx = null, fastFy = null, focus = null, eQ = null, eFx = null, eFy = null;
 let mark = null, down = null, up = null, posX = null, posY = null, touched = null, keep = null, lone = null, qRaw = null, qSm = null;
 const nodes = [];
 // weights along a river chain, for 0..4 cells away (a Gaussian about two cells wide)
@@ -94,6 +101,8 @@ function prepare(b) {
   if (!slowQ || slowQ.length !== n) {
     slowQ = new Float32Array(n); m = new Float32Array(n); tmp = new Float32Array(n); blur = new Float32Array(n);
     slowFx = new Float32Array(n); slowFy = new Float32Array(n); line = new Float32Array(n);
+    fastQ = new Float32Array(n); fastFx = new Float32Array(n); fastFy = new Float32Array(n); focus = new Uint8Array(n);
+    eQ = new Float32Array(n); eFx = new Float32Array(n); eFy = new Float32Array(n);
     mark = new Uint8Array(n); down = new Int32Array(n); up = new Int32Array(n); posX = new Float32Array(n); posY = new Float32Array(n);
     touched = new Uint8Array(n); keep = new Uint8Array(n); lone = new Uint8Array(n); qRaw = new Float32Array(n); qSm = new Float32Array(n);
     nodes.length = 0;
@@ -104,7 +113,7 @@ function prepare(b) {
   const el = Math.max(0, world.time - lastTime);
   if (!trace || trace.length !== n) trace = new Float32Array(n);
   const fade = Math.exp(-el / TAU_TRACE);
-  const a = 1 - Math.exp(-el / TAU), aw = 1 - Math.exp(-el / TAU_W);
+  const a = 1 - Math.exp(-el / TAU), aw = 1 - Math.exp(-el / TAU_W), af = 1 - Math.exp(-el / TAU_FAST);
   lastTime = world.time;
   for (let i = 0; i < n; i++) {
     const w = slowW[i] += (W[i] - slowW[i]) * aw;
@@ -114,6 +123,9 @@ function prepare(b) {
     const wk = w > 0 ? w * ik2 : 0;
     slowFx[i] += (wk * U[i] - slowFx[i]) * a;
     slowFy[i] += (wk * V[i] - slowFy[i]) * a;
+    fastQ[i] += (w * sp * ik2 - fastQ[i]) * af;
+    fastFx[i] += (wk * U[i] - fastFx[i]) * af;
+    fastFy[i] += (wk * V[i] - fastFy[i]) * af;
     const tr = q > 0.03 && !sea[i] ? 1 : trace[i] * fade;
     trace[i] = tr; b.trace[i] = tr;
     // standing water a metre or more deep (slower than about a cell a second), or a flood of half
@@ -136,18 +148,56 @@ function prepare(b) {
       if (c < 2) m[i] = 0;
     }
   }
+  // where the player has acted: recent flow along the way the water runs from there
+  focus.fill(0);
+  const mark3 = (x, y, rr) => {
+    for (let dy = -rr; dy <= rr; dy++) for (let dx = -rr; dx <= rr; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx >= 0 && yy >= 0 && xx < N && yy < N && dx * dx + dy * dy <= rr * rr + 1) focus[yy * N + xx] = 1;
+    }
+  };
+  const downhill = (x, y) => { // the way water runs: always to the lowest neighbour of the surface
+    mark3(x, y, 2);
+    for (let t = 0; t < 4 * N; t++) {
+      const i = y * N + x;
+      if (sea[i] || x < 1 || y < 1 || x > N - 2 || y > N - 2) break;
+      let best = i, bh = H[i] + W[i];
+      for (const o of [-1, 1, -N, N, -N - 1, -N + 1, N - 1, N + 1]) {
+        const h = H[i + o] + W[i + o];
+        if (h < bh) { bh = h; best = i + o; }
+      }
+      if (best === i) break;
+      x = best % N; y = (best - x) / N;
+      mark3(x, y, 1);
+    }
+  };
+  const rainy = (x, y, r) => {
+    mark3(Math.round(x), Math.round(y), Math.ceil(r));
+    for (let t = 0; t < 9; t++) {
+      const ang = t * 0.698, rr = t ? 0.6 * r : 0;
+      const px = Math.round(x + Math.cos(ang) * rr), py = Math.round(y + Math.sin(ang) * rr);
+      if (px > 0 && py > 0 && px < N - 1 && py < N - 1) downhill(px, py);
+    }
+  };
+  for (const sp of world.springs) downhill(sp.x, sp.y);
+  for (const c of world.clouds) if (c.kind === 2) rainy(c.x, c.y, c.r);
+  for (const rn of world.rains) if (world.time - rn.time < FOCUS_YEARS * YEAR) rainy(rn.x, rn.y, 14 * k);
+  for (let i = 0; i < n; i++) {
+    if (focus[i] && fastQ[i] > slowQ[i]) { eQ[i] = fastQ[i]; eFx[i] = fastFx[i]; eFy[i] = fastFy[i]; }
+    else { eQ[i] = slowQ[i]; eFx[i] = slowFx[i]; eFy[i] = slowFy[i]; }
+  }
   // running water: rivers as smooth lines (see 3. above)
   // a. starts: cells in the middle of a channel
   for (let h = 0; h < nodes.length; h++) mark[nodes[h]] = 0;
   nodes.length = 0;
   for (let y = 1; y < N - 1; y++) {
     for (let x = 1; x < N - 1; x++) {
-      const i = y * N + x, q = slowQ[i];
+      const i = y * N + x, q = eQ[i];
       if (q <= 0.02 || sea[i]) continue;
-      const fx = slowFx[i], fy = slowFy[i], fl = Math.sqrt(fx * fx + fy * fy);
+      const fx = eFx[i], fy = eFy[i], fl = Math.sqrt(fx * fx + fy * fy);
       if (fl < 1e-9) continue;
       const px = Math.round(-fy / fl), py = Math.round(fx / fl); // across the flow, as a step to a neighbour
-      if (q > slowQ[i + py * N + px] && q > slowQ[i - py * N - px]) { mark[i] = 1; down[i] = -1; nodes.push(i); }
+      if (q > eQ[i + py * N + px] && q > eQ[i - py * N - px]) { mark[i] = 1; down[i] = -1; nodes.push(i); }
     }
   }
   // b. follow each one downstream, always to the neighbour ahead with the most flow, until the water
@@ -156,14 +206,14 @@ function prepare(b) {
   for (let h = 0; h < nodes.length; h++) {
     const i = nodes[h], x = i % N, y = (i - x) / N;
     if (x < 1 || y < 1 || x > N - 2 || y > N - 2) continue;
-    const fx = slowFx[i], fy = slowFy[i], fl = Math.sqrt(fx * fx + fy * fy);
+    const fx = eFx[i], fy = eFy[i], fl = Math.sqrt(fx * fx + fy * fy);
     if (fl < 1e-9) continue;
     const dx = fx / fl, dy = fy / fl;
     let best = -1, bq = -1;
     for (const [ex, ey] of [[dx, dy], [(dx - dy) * r, (dx + dy) * r], [(dx + dy) * r, (dy - dx) * r]]) {
       const ox = Math.round(ex), oy = Math.round(ey);
       const j = i + oy * N + ox;
-      if ((ox || oy) && slowQ[j] > bq) { bq = slowQ[j]; best = j; }
+      if ((ox || oy) && eQ[j] > bq) { bq = eQ[j]; best = j; }
     }
     if (best < 0 || sea[best] || bq < 0.01) continue;
     down[i] = best;
@@ -173,16 +223,16 @@ function prepare(b) {
   for (let h = 0; h < nodes.length; h++) up[nodes[h]] = -1;
   for (let h = 0; h < nodes.length; h++) {
     const i = nodes[h], d = down[i];
-    if (d >= 0 && (up[d] < 0 || slowQ[i] > slowQ[up[d]])) up[d] = i;
+    if (d >= 0 && (up[d] < 0 || eQ[i] > eQ[up[d]])) up[d] = i;
   }
   // the river's whole discharge at each point: its flow summed across the channel (the cells to
   // either side while the flow keeps falling off), so a river spread over three cells is as wide
   // as its total flow calls for (channel width goes with the square root of discharge: Leopold and
   // Maddock 1953)
   for (let h = 0; h < nodes.length; h++) {
-    const i = nodes[h], qi = slowQ[i];
+    const i = nodes[h], qi = eQ[i];
     let sum = qi;
-    const fx = slowFx[i], fy = slowFy[i], fl = Math.sqrt(fx * fx + fy * fy);
+    const fx = eFx[i], fy = eFy[i], fl = Math.sqrt(fx * fx + fy * fy);
     if (fl > 1e-9) {
       const px = Math.round(-fy / fl), py = Math.round(fx / fl), step = py * N + px;
       for (const sgn of [1, -1]) {
@@ -190,7 +240,7 @@ function prepare(b) {
         for (let t = 1, j = i; t <= 4; t++) {
           j += sgn * step;
           if (j < 0 || j >= n) break;
-          const qj = slowQ[j];
+          const qj = eQ[j];
           if (qj > prev || qj < 0.25 * qi) break;
           sum += qj; prev = qj;
         }
@@ -336,15 +386,17 @@ async function loadCore() {
 
 function jsEngine(seed) {
   world = new World(N, seed);
-  vis = null; slowQ = null; slowW = null; slowFx = null; slowFy = null; line = null; mark = null; trace = null;
+  vis = null; slowQ = null; slowW = null; slowFx = null; slowFy = null; line = null; mark = null; fastQ = null; trace = null;
   return {
     kind: 'js',
     year: () => world.year,
+    time: () => world.time,
+    grids: () => ({ QY: world.QY, T: world.T, W: world.W, WY: world.WY }),
     step: (dt) => world.step(dt),
     prepare: (b) => prepare(b),
     state: (sel) => ({
       year: world.year, wet: world.clim.wet, warm: world.clim.warm,
-      clouds: world.clouds.map((c) => [c.x, c.y, c.r, c.power]),
+      clouds: world.clouds.map((c) => [c.x, c.y, c.r, c.power, c.id, c.kind]),
       springs: world.springs.map((s) => [s.x, s.y]),
       stones: world.stones.map((s) => [s.x, s.y]),
       touches: world.touches,
@@ -383,6 +435,8 @@ function wasmEngine(seed) {
   return {
     kind: 'wasm',
     year: () => M._mg_year(c),
+    time: () => M._mg_time(c),
+    grids: () => ({ QY: grid(8), T: grid(3), W: grid(5), WY: grid(9) }),
     step: (dt) => M._mg_step(c, dt, 1),
     prepare: (b) => {
       M._mg_prepare(c);
@@ -399,10 +453,103 @@ function wasmEngine(seed) {
   };
 }
 
+// ---- the player's touches, and what came of them ----
+// Each touch is remembered, and now and then the land around it is checked: a short note goes to
+// the screen when something comes of it (a river moves past a stone, a planted wood closes, a
+// spring's water becomes a stream, called rain floods a brook or a village), so a touch whose
+// effect takes decades is not forgotten.
+let touchLog = [];        // { kind, x, y, t0, before, villages, said, lastCheck }
+const KINDS = ['stone', 'rain', 'tree', 'spring'];
+const pendingNotes = [];  // [key, years]
+function riverCellsNear(QY, x, y, R) {
+  const out = [], r = Math.ceil(R);
+  for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+    const xx = x + dx, yy = y + dy;
+    if (xx < 0 || yy < 0 || xx >= N || yy >= N || dx * dx + dy * dy > R * R) continue;
+    if (QY[yy * N + xx] > 0.02) out.push(yy * N + xx);
+  }
+  return out;
+}
+function remember(tool, x, y) {
+  const kind = KINDS.indexOf(tool);
+  if (kind < 0) return;
+  const k = N / 192, g = eng.grids();
+  const e = { kind, x, y, t0: eng.time(), said: {}, lastCheck: eng.time() };
+  if (kind === 0) {
+    e.before = riverCellsNear(g.QY, x, y, 6 * k);
+    if (e.before.length < 3) { pendingNotes.push(['stoneDry', 0]); e.said.dry = true; }
+  }
+  if (kind === 2) pendingNotes.push(['treePlanted', 0]);
+  e.villages = null; // the villages near it, filled in at the next check
+  touchLog.push(e);
+}
+function followTouches(msg) {
+  if (!touchLog.length) { msg.touchLog = []; return; }
+  const now = eng.time(), k = N / 192;
+  let g = null;
+  const grids = () => g || (g = eng.grids());
+  const alive = (msg.villages || []).filter((v) => !v[4]);
+  for (const e of touchLog) {
+    const years = (now - e.t0) / YEAR;
+    if (!e.villages) e.villages = new Set(alive.filter((v) => Math.hypot(v[1] - e.x, v[2] - e.y) < 12 * k).map((v) => v[0]));
+    // rain is checked often while its water runs off; the rest about once a year
+    const every = e.kind === 1 && years < FOCUS_YEARS ? 0.05 : 1;
+    if (now - e.lastCheck < every * YEAR) continue;
+    e.lastCheck = now;
+    const { QY, T, W, WY } = grids();
+    if (e.kind === 0 && !e.said.dry && !e.said.moved && years >= 3) {
+      const nowCells = new Set(riverCellsNear(QY, e.x, e.y, 6 * k));
+      const lost = e.before.filter((i) => !nowCells.has(i)).length / e.before.length;
+      const was = new Set(e.before);
+      let gained = 0;
+      for (const i of nowCells) if (!was.has(i)) gained++;
+      if (lost > 0.5 && gained >= 3) { pendingNotes.push(['stoneMoved', Math.round(years)]); e.said.moved = true; }
+    } else if (e.kind === 2 && !e.said.grown) {
+      let sum = 0, cnt = 0;
+      const R = 3 * k, r = Math.ceil(R);
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > R * R) continue;
+        const xx = e.x + dx, yy = e.y + dy;
+        if (xx < 0 || yy < 0 || xx >= N || yy >= N) continue;
+        sum += T[yy * N + xx]; cnt++;
+      }
+      if (cnt && sum / cnt > 0.6) { pendingNotes.push(['treeGrown', Math.round(years)]); e.said.grown = true; }
+    } else if (e.kind === 3) {
+      if (!e.said.river && years >= 0.3 && riverCellsNear(QY, e.x, e.y, 2.5 * k).length >= 2) {
+        pendingNotes.push(['springRiver', Math.round(years)]); e.said.river = true;
+      }
+      if (!e.said.village) {
+        const v = alive.find((u) => !e.villages.has(u[0]) && Math.hypot(u[1] - e.x, u[2] - e.y) < 12 * k);
+        if (v) { pendingNotes.push(['springVillage', Math.round(years)]); e.said.village = true; }
+      }
+    } else if (e.kind === 1 && years < FOCUS_YEARS + 0.1) {
+      const R = 18 * k, r = Math.ceil(R);
+      let flooded = 0;
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        const xx = e.x + dx, yy = e.y + dy;
+        if (xx < 0 || yy < 0 || xx >= N || yy >= N || dx * dx + dy * dy > R * R) continue;
+        const i = yy * N + xx;
+        if (W[i] > 0.015 * k && WY[i] < 0.005) flooded++;
+      }
+      if (!e.said.flood && flooded >= 15 * k * k) {
+        e.said.flood = true;
+        const hit = alive.some((v) => { const i = v[2] * N + v[1]; return Math.hypot(v[1] - e.x, v[2] - e.y) < R && W[i] > 0.015 * k; });
+        pendingNotes.push([hit ? 'rainVillage' : 'rainFlood', 0]);
+      }
+      if (!e.said.flood && !e.said.quiet && years >= FOCUS_YEARS) { pendingNotes.push(['rainQuiet', 0]); e.said.quiet = true; }
+    }
+  }
+  // a touch is followed for 60 years
+  touchLog = touchLog.filter((e) => now - e.t0 < 60 * YEAR);
+  msg.touchLog = touchLog.map((e) => [e.kind, e.x, e.y, (now - e.t0) / YEAR]);
+  if (pendingNotes.length) msg.notes = pendingNotes.splice(0);
+}
+
 function snapshot() {
   const b = buffers();
   eng.prepare(b);
   const msg = { type: 'snap', b, ...eng.state(selected) };
+  followTouches(msg);
   if (!selected) msg.story = null;
   const transfer = [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer, b.wet.buffer, b.line.buffer];
   // The ground changes slowly: send it about twice a second when it has changed.
@@ -465,6 +612,7 @@ function startWorld(seed, years) {
   running = false;
   if (eng) eng.free();
   eng = useWasm && Core ? wasmEngine(seed) : jsEngine(seed);
+  touchLog = []; pendingNotes.length = 0;
   stepCount = 0;
   lastTerrainSent = -1;
   const steps = Math.round((years * YEAR) / DT);
@@ -517,7 +665,7 @@ onmessage = async (e) => {
   else if (m.type === 'touch') {
     const r = eng.touch(m.tool, m.x, m.y);
     if (r === 1) postMessage({ type: 'nope' });
-    else if (r === 0) lastTerrainSent = -1e9; // show a new stone at once
+    else if (r === 0) { lastTerrainSent = -1e9; remember(m.tool, m.x, m.y); } // show a new stone at once
   }
   else if (m.type === 'select') selected = m.id || 0;
   else if (m.type === 'demo') eng.demo(m.count);
