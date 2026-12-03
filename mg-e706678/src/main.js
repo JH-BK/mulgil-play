@@ -470,6 +470,13 @@ function useSnapshot(m) {
   if (m.terrain) useTerrain(m.terrain);
   drawClouds(m.clouds);
   drawVillages(m.villages);
+  villageList = m.villages;
+  // ?pick opens the story of the largest village once there is one (for screenshots)
+  if (params.has('pick') && !picked && !storyKey && villageList.length) {
+    const big = villageList.filter((v) => !v[4]).sort((a, b) => b[3] - a[3])[0];
+    if (big) { picked = big[0]; worker.postMessage({ type: 'select', id: picked }); }
+  }
+  if (picked) showStory(m.story);
   // snowline: lowest in mid-winter, highest in late summer
   const winter = 0.5 + 0.5 * Math.cos(2 * Math.PI * (m.phase - 0.875));
   naturalTerrainMat.uniforms.uSnow.value = 0.8 - 0.2 * winter;
@@ -538,6 +545,89 @@ const ui = {
   look: document.getElementById('look'),
   hint: document.getElementById('hint'),
 };
+// ---- village stories: tap a village to read its story ----
+let villageList = [];   // latest [id, x, y, pop, ruin] from the worker
+let picked = 0;
+let storyKey = '';
+const storyEl = {
+  box: document.getElementById('story'), name: document.getElementById('storyName'),
+  now: document.getElementById('storyNow'), facts: document.getElementById('storyFacts'),
+  log: document.getElementById('storyLog'),
+};
+const pickRing = new THREE.Mesh(new THREE.RingGeometry(3.2, 3.9, 40), new THREE.MeshBasicMaterial({
+  color: 0xfff2d0, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+pickRing.rotation.x = -Math.PI / 2;
+pickRing.renderOrder = 4;
+pickRing.visible = false;
+scene.add(pickRing);
+
+// object particle: 을/를 after a word, depending on whether its last syllable ends in a consonant
+const eul = (w) => { const c = w.charCodeAt(w.length - 1) - 0xac00; return c >= 0 && c < 11172 && c % 28 ? '을' : '를'; };
+function storyLine(e) {
+  switch (e.kind) {
+    case 'found': return e.from ? (e.far ? `${e.from}에서 산 너머로 옮겨 와 세움` : `${e.from}에서 사람들이 와서 세움`) : '처음 사람들이 자리 잡음';
+    case 'child': return e.far ? `사람들이 산 너머로 떠나 ${e.name}${eul(e.name)} 세움` : `${e.name}${eul(e.name)} 세움`;
+    case 'flood': return `홍수로 ${e.lost}명을 잃음`;
+    case 'woodShort': return '땔감이 모자라기 시작함';
+    case 'woodOk': return '땔감 사정이 나아짐';
+    case 'riverGone': return '강이 멀어져 우물에 기댐';
+    case 'riverBack': return '강이 다시 가까워짐';
+    case 'ruin': return '사람들이 모두 떠남';
+    default: return e.kind;
+  }
+}
+function showStory(st) {
+  if (!st) return;
+  if (st.gone) { closeStory(); return; }
+  const key = JSON.stringify(st);
+  if (key === storyKey) return;
+  storyKey = key;
+  storyEl.name.textContent = st.name;
+  storyEl.now.textContent = st.ruin
+    ? `폐허 · ${st.ruin}년에 비었어요 · 가장 많을 때 ${st.peak}명`
+    : `${st.pop}명 · 가장 많을 때 ${st.peak}명 · 땅이 먹여 살릴 수 있는 수 ${st.cap}명`;
+  const wood = st.wood > 0.7 ? '넉넉함' : st.wood > 0.4 ? '빠듯함' : '모자람';
+  storyEl.facts.innerHTML = '';
+  for (const t of [`세운 해 ${st.founded}년`, st.water === 'river' ? '물: 강가' : '물: 우물에 기댐', `땔감: ${wood}`, `홍수 ${st.floods}번`]) {
+    const span = document.createElement('span');
+    span.textContent = t;
+    storyEl.facts.append(span);
+  }
+  storyEl.log.innerHTML = '';
+  for (const e of [...st.history].reverse()) {
+    const li = document.createElement('li');
+    const b = document.createElement('b');
+    b.textContent = `${e.year}년`;
+    li.append(b, storyLine(e));
+    storyEl.log.append(li);
+  }
+  pickRing.position.set(st.x - C, groundH[st.y * N + st.x] + 0.4, st.y - C);
+  pickRing.scale.setScalar(N / 192 * 1.2);
+  pickRing.visible = true;
+  storyEl.box.hidden = false;
+}
+function closeStory() {
+  picked = 0; storyKey = '';
+  storyEl.box.hidden = true;
+  pickRing.visible = false;
+  worker.postMessage({ type: 'select', id: 0 });
+}
+document.getElementById('storyClose').onclick = closeStory;
+// the village nearest a tap on screen, if one is close enough to mean it
+function villageAt(cx, cy) {
+  const r = renderer.domElement.getBoundingClientRect();
+  let best = null, bd = 26;
+  const v3 = new THREE.Vector3();
+  for (const [id, x, y] of villageList) {
+    v3.set(x - C, groundH[y * N + x], y - C).project(camera);
+    if (v3.z > 1) continue;
+    const sx = r.left + (v3.x + 1) / 2 * r.width, sy = r.top + (1 - v3.y) / 2 * r.height;
+    const d = Math.hypot(sx - cx, sy - cy);
+    if (d < bd) { bd = d; best = id; }
+  }
+  return best;
+}
+
 // ---- light touches: pick a tool, then tap the ground ----
 let tool = 'stone';
 const toolButtons = [...document.querySelectorAll('#tools button')];
@@ -636,6 +726,10 @@ function groundHit(ray) {
 }
 
 function tapAt(cx, cy) {
+  // a tap on a village opens its story; with a story open, a tap elsewhere just closes it
+  const v = villageAt(cx, cy);
+  if (v) { picked = v; storyKey = ''; worker.postMessage({ type: 'select', id: v }); ui.hint.classList.add('gone'); return; }
+  if (picked) { closeStory(); return; }
   const r = renderer.domElement.getBoundingClientRect();
   const p = new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
   raycaster.setFromCamera(p, camera);
@@ -701,6 +795,7 @@ renderer.setAnimationLoop((now) => {
   naturalWaterMat.uniforms.uTime.value = now / 1000;
   lightMat.uniforms.uTime.value = now / 1000;
   const pulse = 1 + 0.35 * Math.sin(now / 300);
+  if (pickRing.visible) pickRing.material.opacity = 0.55 + 0.35 * Math.sin(now / 250);
   springGroup.children.forEach((m) => {
     if (m.userData.pulse) { m.scale.setScalar(pulse); m.material.opacity = 1.3 - pulse * 0.7; }
   });

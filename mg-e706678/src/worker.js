@@ -126,6 +126,7 @@ function snapshot() {
     springs: world.springs.map((s) => [s.x, s.y]),
     stones: world.stones.map((s) => [s.x, s.y]),
     touches: world.touches,
+    story: storyOf(selected),
     villages: world.villages.list.map((v) => [v.id, v.x, v.y, Math.round(v.pop), v.ruinSince ? 1 : 0]),
     people: world.villages.people,
     alive: world.villages.alive,
@@ -139,6 +140,19 @@ function snapshot() {
     lastTerrainSent = world.steps;
   }
   postMessage(msg, transfer);
+}
+
+// The picked village's story, sent with every picture while it is picked.
+let selected = 0;
+function storyOf(id) {
+  if (!id) return null;
+  const v = world.villages.list.find((u) => u.id === id);
+  if (!v) return { id, gone: true };
+  return {
+    id, name: v.name, x: v.x, y: v.y, founded: Math.floor(v.founded) + 1, pop: Math.round(v.pop),
+    peak: Math.round(v.peak), cap: Math.round(v.cap), wood: v.wood ?? 1, water: v.water || 'river',
+    floods: v.floods, ruin: v.ruinSince ? Math.floor(v.ruinSince) + 1 : 0, history: v.history,
+  };
 }
 
 function terrain() {
@@ -230,6 +244,7 @@ onmessage = (e) => {
     else world.addSpring(m.x, m.y);
     lastTerrainSent = -1e9; // show a new stone at once
   }
+  else if (m.type === 'select') selected = m.id || 0;
   else if (m.type === 'demo') {
     for (const s of world.pickHighSpots(m.count)) world.addSpring(s.x, s.y);
   }

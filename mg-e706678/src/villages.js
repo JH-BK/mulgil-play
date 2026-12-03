@@ -9,6 +9,12 @@
 
 export const TICK_YEARS = 0.5;     // villages are updated twice a year
 
+// Village names: a first part and an ending, in the way Korean place names are often built
+// (willow + valley, new + site, two waters + ferry...). Each village gets one not yet in use.
+const NAME_A = ['버들', '느티', '새', '안', '윗', '아랫', '솔', '밤', '감', '돌', '배', '갈', '소', '샘',
+  '달', '해', '두물', '모래', '숲', '바람', '물', '복숭', '살구', '배나무', '구름', '여울', '너른', '옛'];
+const NAME_B = ['골', '터', '말', '마을', '실', '내', '들', '나루', '고개', '뜸', '바위', '여울'];
+
 export class Villages {
   constructor(world) {
     this.w = world;
@@ -21,6 +27,23 @@ export class Villages {
     this.events = [];               // recent happenings, newest last: { year, kind, id }
     this.hit = new Set();           // villages flooded since the last tick
     this.k = world.k;
+    this.names = new Set();
+  }
+
+  newName() {
+    const r = this.w.rand;
+    for (let t = 0; t < 60; t++) {
+      const n = NAME_A[Math.floor(r() * NAME_A.length)] + NAME_B[Math.floor(r() * NAME_B.length)];
+      if (n === '해골') continue; // "skull"
+      if (!this.names.has(n)) { this.names.add(n); return n; }
+    }
+    return '마을 ' + this.nextId;
+  }
+
+  // a village's own story, newest last; the first entry (its founding) is always kept
+  note(v, kind, data = {}) {
+    v.history.push({ year: Math.floor(this.w.time / this.w.YEAR) + 1, kind, ...data });
+    if (v.history.length > 12) v.history.splice(1, v.history.length - 12);
   }
 
   get people() { let p = 0; for (const v of this.list) if (!v.ruinSince) p += v.pop; return Math.round(p); }
@@ -139,7 +162,9 @@ export class Villages {
       // first settlers come to different valleys, far apart
       const i = this.best(-1, -1, 0, 0, this.w.N * 0.45);
       if (i < 0) break;
-      const v = { id: this.nextId++, x: i % N, y: (i / N) | 0, pop: 12, cap: 0, founded: years, floods: 0, ruinSince: 0 };
+      const v = { id: this.nextId++, x: i % N, y: (i / N) | 0, pop: 12, cap: 0, founded: years, floods: 0, ruinSince: 0,
+        name: this.newName(), peak: 12, history: [] };
+      this.note(v, 'found');
       this.list.push(v);
       this.events.push({ year: Math.floor(years) + 1, kind: 'found', id: v.id });
     }
@@ -183,14 +208,30 @@ export class Villages {
     if (v.pop < v.cap) v.pop += r * v.pop * (1 - v.pop / v.cap) * dy;
     else v.pop -= Math.min(v.pop - v.cap, 0.15 * v.pop * dy);
     if (this.hit.has(v.id)) {
+      const lost = Math.round(v.pop * 0.35);
       v.pop *= 0.65;
       v.floods++;
       this.events.push({ year: Math.floor(years) + 1, kind: 'flood', id: v.id });
+      this.note(v, 'flood', { lost });
     }
+    if (v.pop > v.peak) v.peak = v.pop;
+    // wood: note when it runs short and when it is back (with a gap so it does not flicker)
+    if (!v.short && wood < 0.4) { v.short = true; this.note(v, 'woodShort'); }
+    else if (v.short && wood > 0.7) { v.short = false; this.note(v, 'woodOk'); }
+    // where the water comes from: a river close by, or wells only
+    // with a gap between the two marks, so a wet year and a dry year do not flip it back and forth
+    // judged on about a five-year average: one dry year is not "the river is gone"
+    const now = this.access[v.y * this.w.N + v.x];
+    v.acc = v.acc === undefined ? now : v.acc + (now - v.acc) * Math.min(1, dy / 5);
+    const acc = v.acc;
+    const water = !v.water ? (acc < 0.45 ? 'well' : 'river') : v.water === 'river' ? (acc < 0.25 ? 'well' : 'river') : (acc > 0.65 ? 'river' : 'well');
+    if (v.water && v.water !== water) this.note(v, water === 'well' ? 'riverGone' : 'riverBack');
+    v.water = water;
     if (v.pop < 2) {
       v.ruinSince = years;
       v.pop = 0;
       this.events.push({ year: Math.floor(years) + 1, kind: 'ruin', id: v.id });
+      this.note(v, 'ruin');
     }
   }
 
@@ -209,7 +250,10 @@ export class Villages {
       if (i < 0) continue;
       const settlers = Math.min(10, v.pop * 0.3);
       v.pop -= settlers;
-      const c = { id: this.nextId++, x: i % N, y: (i / N) | 0, pop: settlers, cap: 0, founded: years, floods: 0, ruinSince: 0, from: v.id };
+      const c = { id: this.nextId++, x: i % N, y: (i / N) | 0, pop: settlers, cap: 0, founded: years, floods: 0, ruinSince: 0, from: v.id,
+        name: this.newName(), peak: settlers, history: [] };
+      this.note(c, 'found', { from: v.name, far });
+      this.note(v, 'child', { name: c.name, far });
       born.push(c);
       this.list.push(c);
       this.events.push({ year: Math.floor(years) + 1, kind: 'found', id: c.id });

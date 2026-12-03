@@ -37,6 +37,22 @@
   body[data-look="natural"] #tools button.on { background: rgba(140, 185, 130, 0.5); border-color: #6f9a6c; color: #1d3326; }
   body[data-look="natural"] #touches { color: #2d4a38; }
   body.clean #tools { display: none; }
+  #story { position: fixed; left: 12px; right: 12px; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 112px);
+    max-width: 420px; margin: 0 auto; padding: 14px 16px 12px; border-radius: 14px;
+    background: rgba(8, 20, 46, 0.88); border: 1px solid #2c4f86; color: #cfe6ff; font-size: 13px; line-height: 1.5;
+    max-height: 42vh; overflow: auto; }
+  #story[hidden] { display: none; }
+  #storyClose { position: absolute; top: 6px; right: 8px; width: 32px; height: 32px; border: 0; background: none;
+    color: inherit; font-size: 22px; line-height: 1; cursor: pointer; opacity: 0.7; }
+  #storyName { font-size: 18px; font-weight: 600; letter-spacing: 0.08em; margin-bottom: 2px; }
+  #storyNow { opacity: 0.85; }
+  #storyFacts { margin: 6px 0 8px; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+  #storyLog { margin: 0; padding: 8px 0 0; list-style: none; border-top: 1px solid rgba(160, 190, 230, 0.25); }
+  #storyLog li { padding: 1px 0; opacity: 0.9; }
+  #storyLog li b { font-weight: 600; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  body[data-look="natural"] #story { background: rgba(252, 252, 248, 0.94); border-color: #b9ccb6; color: #24382b; }
+  body[data-look="natural"] #storyLog { border-top-color: rgba(60, 90, 60, 0.2); }
+  body.clean #story { display: none; }
   /* natural look: light sky behind a transparent canvas, dark text */
   body[data-look="natural"] { background: linear-gradient(#b8d3e3 0%, #dce9ef 55%, #eef0ea 100%); color: #26402f; }
   body[data-look="natural"] #title { color: #1f3a2a; }
@@ -47,14 +63,21 @@
   body.clean #title, body.clean #hint, body.clean #bar, body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-bdda649/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-bdda649/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-e706678/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-e706678/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
 <div id="stage"></div>
 <div id="title">이름 미정</div>
 <div id="clock"></div>
-<div id="hint">도구를 고르고 땅을 톡 · 손길은 10년에 하나씩 차올라요 · 끌어서 돌리기</div>
+<div id="hint">도구를 고르고 땅을 톡 · 마을을 누르면 마을 이야기</div>
+<div id="story" hidden>
+  <button id="storyClose" aria-label="닫기">×</button>
+  <div id="storyName"></div>
+  <div id="storyNow"></div>
+  <div id="storyFacts"></div>
+  <ol id="storyLog"></ol>
+</div>
 <div id="tools">
   <span id="touches" title="손길: 10년에 하나씩 차올라요"></span>
   <button data-tool="stone" class="on">돌</button>
@@ -67,6 +90,6 @@
   <button id="fast">빠르게</button>
   <button id="regen">새 지형</button>
 </div>
-<script type="module" src="./mg-bdda649/src/main.js"></script>
+<script type="module" src="./mg-e706678/src/main.js"></script>
 </body>
 </html>
