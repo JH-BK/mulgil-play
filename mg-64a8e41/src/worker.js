@@ -41,8 +41,8 @@ function buffers() {
 // 3. A cell that is drawn but holds little water of its own takes the water level of its wettest
 //    neighbour. Where the bank is higher than that level, the ground hides the water, so the
 //    shoreline follows the shape of the land.
-const TAU = 5;            // flow averaged over ~2 months of simulated time (1 year = 30 s)
-const TAU_W = 1.15;       // depth averaged over ~2 weeks
+const TAU = 30;           // flow averaged over about a year (1 year = 30 s): rivers hold their course
+const TAU_W = 3;          // depth averaged over about five weeks: floods still show, a passing cloud does not
 let slowQ = null, slowW = null, lastTime = 0;
 let m = null, tmp = null, blur = null;
 
@@ -121,7 +121,7 @@ function snapshot() {
   prepare(b);
   const msg = {
     type: 'snap', b,
-    year: world.year, season: world.seasonName, phase: world.seasonPhase,
+    year: world.year, wet: world.clim.wet, warm: world.clim.warm,
     clouds: world.clouds.map((c) => [c.x, c.y, c.r, c.power]),
     springs: world.springs.map((s) => [s.x, s.y]),
     stones: world.stones.map((s) => [s.x, s.y]),

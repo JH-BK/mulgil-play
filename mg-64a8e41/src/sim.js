@@ -215,7 +215,8 @@ function carve(H, N, rand, drops) {
 
 // One year of the climate cycle, in simulated seconds.
 export const YEAR = 30;
-const SEASONS = ['봄', '여름', '가을', '겨울'];
+// No seasons: at a year every few seconds they only flickered. Instead the climate drifts over
+// decades and centuries: wetter and drier spells, warmer and colder ones (see World.climateNow).
 export const TOUCH_MAX = 3;      // light touches the player can hold
 export const TOUCH_YEARS = 10;   // years for one touch to come back
 
@@ -280,7 +281,7 @@ export class World {
     this.Kc = 0.06; this.Ks = 0.0056; this.Kd = 0.4; // sediment capacity, bed erosion, deposition
     this.rockHardness = 0.12; // bedrock wears this much as fast as soil
     this.morph = 1;           // ground change per unit of sediment moved (kept for tuning)
-    this.bankRate = 0.03;     // outer-bank wear per second, per unit of speed x bend x depth
+    this.bankRate = 0.012;    // outer-bank wear per second, per unit of speed x bend x depth
                               // (~1 m a year on active bends, up to ~9 m in 10 years; seed 7)
     this.floodSilt = 0.002;   // ground raised per second per unit of flood depth on dry land (cm per flood)
     this.floodFertile = 0.8;  // fertility added per second per unit of flood depth on dry land
@@ -288,8 +289,10 @@ export class World {
     this.creep = 0;            // share of a height difference that dry soil creeps per slide pass
     this.talusWet = 0.55;     // ...and under water, where banks give way much sooner
     this.weathering = 0.0005; // soil made from bedrock per year where the rock is bare (~2 cm)
-    this.cloudRate = 0.0008;   // rain depth per second under the middle of a cloud
+    this.cloudRate = 0.00135;   // rain depth per second under the middle of a cloud
     this.villages = new Villages(this);
+    this.climatePhase = [0, 1, 2, 3].map(() => this.rand() * Math.PI * 2);
+    this.clim = this.climateNow();
     this.gwFlow = 0.4;        // how easily groundwater moves through soil (per second per unit of slope)
     this.infiltration = 0;    // standing water no longer soaks in; rain is split as it lands
     this.gwUse = 0.5;         // share of groundwater used by plants per year
@@ -297,13 +300,20 @@ export class World {
   }
 
   get year() { return Math.floor(this.time / YEAR) + 1; }
-  get seasonPhase() { return (this.time / YEAR) % 1; }
-  get seasonName() { return SEASONS[Math.floor(this.seasonPhase * 4) % 4]; }
-  // How rainy the season is: a dry winter, a wet summer with the monsoon in the middle of it.
-  get wetness() {
-    const p = this.seasonPhase;
-    return 0.25 + 1.75 * Math.exp(-(((p - 0.4) / 0.1) ** 2));
+
+  // Slow climate swings made of a few long waves with random phases for each map:
+  //   wet:  rain relative to normal, about 0.6-1.4, with spells lasting decades (waves of ~70
+  //         and ~190 years)
+  //   warm: -1 (cold) .. 1 (warm), waves of ~120 and ~300 years; moves the snowline and treeline
+  //         and how fast water evaporates
+  climateNow() {
+    const y = this.time / YEAR, P = this.climatePhase;
+    const wet = 1 + 0.25 * Math.sin(2 * Math.PI * y / 70 + P[0]) + 0.15 * Math.sin(2 * Math.PI * y / 190 + P[1]);
+    const warm = 0.65 * Math.sin(2 * Math.PI * y / 120 + P[2]) + 0.35 * Math.sin(2 * Math.PI * y / 300 + P[3]);
+    return { wet, warm };
   }
+  // rain systems per second relative to the old yearly average, so total rain stays about the same
+  get wetness() { return 0.9 * this.clim.wet; }    // ~1.5 m of rain a year at normal (seed 7, 12-year mean)
 
   reset() {
     for (const a of [this.W, this.S, this.fL, this.fR, this.fT, this.fB, this.U, this.V]) a.fill(0);
@@ -347,7 +357,7 @@ export class World {
     const { N, H, W, wind } = this;
     // Rain systems are wide and keep moving, so over a year every part of the map gets a share
     // (about 1-1.8 m, like Korea), and one passing system leaves tens of centimetres, not metres.
-    if (this.rand() < dt * 1.35 * this.wetness) {
+    if (this.rand() < dt * 0.8 * this.wetness) {
       const side = (this.rand() - 0.5) * N * 1.2;
       const r = (26 + this.rand() * 34) * this.k;
       const back = N * 0.5 + r;
@@ -355,7 +365,7 @@ export class World {
         x: N / 2 - wind.x * back - wind.y * side,
         y: N / 2 - wind.y * back + wind.x * side,
         r,
-        power: (0.5 + this.rand()) * (this.wetness > 1.2 ? 1.6 : 1),
+        power: (0.5 + this.rand()) * (this.clim.wet > 1.25 ? 1.3 : 1), // wet spells bring heavier storms
         speed: (6 + this.rand() * 6) * this.k,
         drift: (this.rand() - 0.5) * 0.6,
       });
@@ -390,6 +400,7 @@ export class World {
   step(dt) {
     const { N, H, W, fL, fR, fT, fB, U, V } = this;
     this.time += dt;
+    if (this.steps % 20 === 0) this.clim = this.climateNow();
     if (this.touches < TOUCH_MAX) this.touches = Math.min(TOUCH_MAX, this.touches + dt / (YEAR * TOUCH_YEARS));
     this.steps++;
     // 1. Sources: clouds and springs.
@@ -451,7 +462,7 @@ export class World {
     this.villages.watch();
     this.villages.tick();
     // 5. Evaporation (faster in summer) and soaking into the soil.
-    const ev = 1 - this.evaporation * (0.6 + 0.8 * Math.sin(Math.PI * this.seasonPhase)) * dt;
+    const ev = 1 - this.evaporation * (1 + 0.3 * this.clim.warm) * dt;
     const D = this.D, GW = this.GW, inf = this.infiltration * dt;
     for (let i = 0; i < W.length; i++) {
       if (W[i] === 0) continue;
@@ -552,7 +563,8 @@ export class World {
       const i = y * N + x;
       const slope = Math.sqrt((H[i + 1] - H[i - 1]) ** 2 + (H[i + N] - H[i - N]) ** 2) * 0.5;
       const t = H[i] / this.top;
-      const alt = 1 - smooth(0.52, 0.7, t);
+      const tl = 0.04 * (this.clim ? this.clim.warm : 0); // the treeline rises in warm spells
+      const alt = 1 - smooth(0.52 + tl, 0.7 + tl, t);
       const steep = 1 - smooth(0.9, 1.5, slope);
       const soil = smooth(0.005, 0.03, D[i]);
       // very flat low ground (river plains) is a mix of meadow, marsh and woods
@@ -764,7 +776,7 @@ export class World {
       soil += this.D[i];
       const sp = Math.sqrt((this.U[i]) ** 2 + (this.V[i]) ** 2); if (w > 0.1 && sp > maxV) maxV = sp;
     }
-    return { year: this.year, season: this.seasonName, villages: this.villages.alive, people: this.villages.people, clouds: this.clouds.length, vol: Math.round(vol), wet, maxW: +maxW.toFixed(2), maxV: +maxV.toFixed(1), soil: Math.round(soil), bad };
+    return { year: this.year, wet: +this.clim.wet.toFixed(2), warm: +this.clim.warm.toFixed(2), villages: this.villages.alive, people: this.villages.people, clouds: this.clouds.length, vol: Math.round(vol), wet, maxW: +maxW.toFixed(2), maxV: +maxV.toFixed(1), soil: Math.round(soil), bad };
   }
 
   // Spring spots for demos: high cells, spread apart.

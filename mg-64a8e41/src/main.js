@@ -393,10 +393,15 @@ function hash(a, b) { // small deterministic random in 0..1
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+let waterSeen = new Float32Array(N * N); // latest drawn water (visibility), for houses and roads
+let villagesAt = 0;
 function drawVillages(list) {
   const key = list.map((v) => v.join(',')).join(';');
-  if (key === villagesKey) return;
+  // redraw when villages change, and every couple of seconds as the water moves
+  if (key === villagesKey && performance.now() - villagesAt < 2000) return;
   villagesKey = key;
+  villagesAt = performance.now();
+  const wet = (x, y) => waterSeen[Math.min(N - 1, Math.max(0, Math.round(y))) * N + Math.min(N - 1, Math.max(0, Math.round(x)))] > 0.07;
   const c = (N - 1) / 2, k = N / 192;
   const pos = [], size = [], col = [], seed = [], kind = [];
   const ground = (x, y) => groundH[Math.min(N - 1, Math.max(0, Math.round(y))) * N + Math.min(N - 1, Math.max(0, Math.round(x)))];
@@ -418,6 +423,7 @@ function drawVillages(list) {
     for (let j = 0; j < n; j++) {
       const a = hash(id, j) * 6.283, r = Math.sqrt(hash(id, j + 100)) * R;
       const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+      if (wet(px, py)) continue;                       // no houses standing in the water
       pos.push(px - c, ground(px, py) + 0.35, py - c);
       size.push((2.4 + hash(id, j + 200) * 1.6) * k);
       const warm = hash(id, j + 300);
@@ -445,7 +451,16 @@ function drawVillages(list) {
     const id = v[0] < best[0] ? `${v[0]}-${best[0]}` : `${best[0]}-${v[0]}`;
     if (done.has(id)) continue;
     done.add(id);
+    // a road may bridge a stream (two cells of water at most) but does not cross a lake or a
+    // wide river
     const steps = Math.ceil(bd);
+    let run = 0, longest = 0;
+    for (let t = 0; t <= steps; t++) {
+      const x = v[1] + (best[1] - v[1]) * t / steps, y = v[2] + (best[2] - v[2]) * t / steps;
+      run = wet(x, y) ? run + 1 : 0;
+      if (run > longest) longest = run;
+    }
+    if (longest > 2 * Math.max(1, k * 1.4)) continue;
     let px = v[1], py = v[2];
     for (let t = 1; t <= steps; t++) {
       const nx = v[1] + (best[1] - v[1]) * t / steps, ny = v[2] + (best[2] - v[2]) * t / steps;
@@ -480,11 +495,11 @@ function useSnapshot(m) {
     if (big) { picked = big[0]; worker.postMessage({ type: 'select', id: picked }); }
   }
   if (picked) showStory(m.story);
-  // snowline: lowest in mid-winter, highest in late summer
-  const winter = 0.5 + 0.5 * Math.cos(2 * Math.PI * (m.phase - 0.875));
-  naturalTerrainMat.uniforms.uSnow.value = 0.8 - 0.2 * winter;
-  const season = T.seasons[Math.floor(m.phase * 4) % 4];
-  ui.clock.textContent = m.alive ? T.clockVillages(m.year, season, m.alive, m.people) : T.clock(m.year, season);
+  // snowline follows the slow climate: lower in cold spells, higher in warm ones
+  naturalTerrainMat.uniforms.uSnow.value = 0.72 + 0.1 * m.warm;
+  const spell = T.climate(m.wet, m.warm);
+  ui.clock.textContent = m.alive ? T.clockVillages(m.year, spell, m.alive, m.people) : T.clock(m.year, spell);
+  waterSeen = b.vis.slice();
   const key = m.springs.join(';') + '|' + m.stones.join(';');
   if (key !== springsKey || m.terrain) { springsKey = key; rebuildSprings(m.springs, m.stones); }
   showTouches(m.touches);

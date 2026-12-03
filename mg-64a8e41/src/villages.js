@@ -151,15 +151,76 @@ export class Villages {
     if (v.history.length > 12) v.history.splice(1, v.history.length - 12);
   }
 
-  get people() { let p = 0; for (const v of this.list) if (!v.ruinSince) p += v.pop; return Math.round(p); }
-  get alive() { let c = 0; for (const v of this.list) if (!v.ruinSince) c++; return c; }
+  get people() { let p = 0; for (const v of this.list) if (!v.ruinSince && !v.gone) p += v.pop; return Math.round(p); }
+  get alive() { let c = 0; for (const v of this.list) if (!v.ruinSince && !v.gone) c++; return c; }
 
   // Called every simulation step: cheap flood check on the village cells only.
+  // Called every simulation step: cheap flood check over each village's houses (its centre and
+  // four points around it), so water drawn over a village is a flood in its story too.
   watch() {
     const { W, N } = this.w;
     for (const v of this.list) {
-      if (v.ruinSince) continue;
-      if (W[v.y * N + v.x] > 0.03) this.hit.add(v.id); // about a metre or more of water in the village
+      if (v.ruinSince || this.hit.has(v.id)) continue;
+      const r = Math.max(1, Math.round((0.8 + Math.sqrt(v.pop) * 0.15) * this.k));
+      for (const [dx, dy] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
+        const x = Math.min(N - 2, Math.max(1, v.x + dx)), y = Math.min(N - 2, Math.max(1, v.y + dy));
+        if (W[y * N + x] > 0.03) { this.hit.add(v.id); break; } // about a metre or more of water
+      }
+    }
+  }
+
+  // A village whose ground has become water most of the time (the river moved onto it, a lake
+  // rose) moves to the nearest good dry ground; if there is none, its people go to a neighbour.
+  relocate(v) {
+    const { N, WY } = this.w;
+    if (WY[v.y * N + v.x] < 0.02) return;
+    const i = this.best(v.x, v.y, 2 * this.k, 10 * this.k, 3 * this.k, v);
+    if (i >= 0) {
+      v.x = i % N; v.y = (i / N) | 0;
+      this.note(v, 'moved');
+    } else {
+      const to = this.nearest(v, 20 * this.k);
+      if (to) this.mergeInto(v, to, 'flooded');
+    }
+  }
+
+  nearest(v, within) {
+    let best = null, bd = within;
+    for (const u of this.list) {
+      if (u === v || u.ruinSince || u.gone) continue;
+      const d = Math.hypot(u.x - v.x, u.y - v.y);
+      if (d < bd) { bd = d; best = u; }
+    }
+    return best;
+  }
+
+  // v's people join u; v is gone from the map (not a ruin: nobody left, they moved)
+  mergeInto(v, u, why) {
+    u.pop += v.pop;
+    if (u.pop > u.peak) u.peak = u.pop;
+    this.note(u, 'joined', { name: v.name, nameEn: v.nameEn });
+    this.note(v, why === 'flooded' ? 'floodedOut' : 'merged', { name: u.name, nameEn: u.nameEn });
+    v.gone = u.id;
+    v.pop = 0;
+  }
+
+  // Villages that have grown into each other become one; a small village that has stayed small
+  // for many years next to a much bigger one is drawn into it.
+  gather(dy, years) {
+    const k = this.k;
+    const live = this.list.filter((v) => !v.ruinSince && !v.gone);
+    const fields = (v) => (1.5 + Math.sqrt(v.pop) * 0.25) * k;
+    for (const v of live) {
+      if (v.gone) continue;
+      for (const u of live) {
+        if (u === v || u.gone || v.gone) continue;
+        const d = Math.hypot(u.x - v.x, u.y - v.y);
+        const big = u.pop >= v.pop ? u : v, small = big === u ? v : u;
+        if (d < 1.6 * (fields(u) + fields(v))) { this.mergeInto(small, big, 'merged'); continue; } // grown into each other
+        if (small.pop < 15 && years - small.founded > 15 && big.pop > 3 * small.pop && d < 14 * k && this.w.rand() < 0.1 * dy) {
+          this.mergeInto(small, big, 'merged');
+        }
+      }
     }
   }
 
@@ -173,10 +234,12 @@ export class Villages {
     // The first settlers arrive once the rivers have settled into their beds and a few floods
     // have shown where not to build; again later if every village has been lost.
     if (years > 6 && this.alive === 0 && (this.list.length === 0 || w.rand() < 0.15 * dy)) this.found(3);
-    for (const v of this.list) this.live(v, dy, years);
+    for (const v of this.list) if (!v.gone && !v.ruinSince) this.relocate(v);
+    for (const v of this.list) if (!v.gone) this.live(v, dy, years);
+    this.gather(dy, years);
     this.spread(dy, years);
-    // ruins stay visible for 20 years
-    this.list = this.list.filter((v) => !v.ruinSince || years - v.ruinSince < 20);
+    // ruins stay visible for 20 years; merged villages leave at once
+    this.list = this.list.filter((v) => !v.gone && (!v.ruinSince || years - v.ruinSince < 20));
     this.hit.clear();
     if (this.events.length > 30) this.events.splice(0, this.events.length - 30);
   }
@@ -228,7 +291,7 @@ export class Villages {
   // How many people the land within a few cells can feed.
   capacity(x, y) {
     const { N } = this.w;
-    const r = Math.max(2, Math.round(4 * this.k));
+    const r = Math.max(3, Math.round(6 * this.k)); // fields and pasture a few hundred metres out
     let s = 0;
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
       const xx = x + dx, yy = y + dy;
@@ -238,7 +301,7 @@ export class Villages {
     return s * 6 / (this.k * this.k); // same numbers of people on any grid size
   }
 
-  best(fromX, fromY, minR, maxR, gap = 7 * this.k) {
+  best(fromX, fromY, minR, maxR, gap = 12 * this.k, ignore = null) {
     const { N } = this.w;
     const edge = Math.round(6 * this.k); // the map edge is the sea shore where rivers vanish
     let best = -1, bs = 0.25;
@@ -254,7 +317,7 @@ export class Villages {
       if (x < edge || y < edge || x >= N - edge || y >= N - edge) continue;
       const s = this.score[y * N + x];
       if (s <= bs) continue;
-      if (this.list.some((v) => Math.sqrt((v.x - x) ** 2 + (v.y - y) ** 2) < gap)) continue;
+      if (this.list.some((v) => v !== ignore && !v.gone && Math.sqrt((v.x - x) ** 2 + (v.y - y) ** 2) < gap)) continue;
       bs = s; best = y * N + x;
     }
     return best;
@@ -313,9 +376,11 @@ export class Villages {
     const r = 0.25;     // about 3 years to double while there is plenty of room
     if (v.pop < v.cap) v.pop += r * v.pop * (1 - v.pop / v.cap) * dy;
     else v.pop -= Math.min(v.pop - v.cap, 0.15 * v.pop * dy);
-    if (this.hit.has(v.id)) {
-      const lost = Math.round(v.pop * 0.35);
-      v.pop *= 0.65;
+    // a flood takes a fifth of the people; a village counts at most one flood a year
+    if (this.hit.has(v.id) && !(years - (v.lastFlood ?? -9) < 1)) {
+      v.lastFlood = years;
+      const lost = Math.round(v.pop * 0.2);
+      v.pop *= 0.8;
       v.floods++;
       this.events.push({ year: Math.floor(years) + 1, kind: 'flood', id: v.id });
       this.note(v, 'flood', { lost });
@@ -347,12 +412,13 @@ export class Villages {
     const k = this.k;
     const born = [];
     for (const v of this.list) {
-      if (v.ruinSince || v.pop < 30 || v.pop < 0.7 * v.cap) continue;
-      if (this.alive + born.length >= 60) break;
-      if (this.w.rand() > 0.25 * dy) continue;
+      // only a village that is big and full sends people off, and not often
+      if (v.ruinSince || v.gone || v.pop < 45 || v.pop < 0.8 * v.cap) continue;
+      if (this.alive + born.length >= 30) break;
+      if (this.w.rand() > 0.12 * dy) continue;
       // most settlers stay close; now and then a group goes far, over a ridge into another valley
       const far = this.w.rand() < 0.2;
-      const i = far ? this.best(v.x, v.y, 30 * k, N * 0.6) : this.best(v.x, v.y, 8 * k, 24 * k);
+      const i = far ? this.best(v.x, v.y, 30 * k, N * 0.6) : this.best(v.x, v.y, 12 * k, 28 * k);
       if (i < 0) continue;
       const settlers = Math.min(10, v.pop * 0.3);
       v.pop -= settlers;

@@ -8,7 +8,8 @@ export const TEXT = {
     stone: '돌', rain: '비', tree: '나무', spring: '샘',
     fast: '빠르게', regen: '새 지형', toSim: '시뮬레이션', toNatural: '자연', lang: 'EN',
     touches: '손길: 10년에 하나씩 차올라요', close: '닫기',
-    seasons: ['봄', '여름', '가을', '겨울'],
+    // the slow climate, named by whichever swing stands out most right now
+    climate: (wet, warm) => spellName(wet, warm, ['비가 잦은 시기', '가문 시기', '따뜻한 시기', '추운 시기', '고른 날씨']),
     clock: (y, s) => `${y}년 · ${s}`,
     clockVillages: (y, s, n, p) => `${y}년 · ${s} · 마을 ${n}곳 ${p}명`,
     computing: (y) => `${y}년까지 계산 중`,
@@ -26,7 +27,7 @@ export const TEXT = {
     stone: 'Stone', rain: 'Rain', tree: 'Tree', spring: 'Spring',
     fast: 'Faster', regen: 'New land', toSim: 'Simulation', toNatural: 'Natural', lang: '한',
     touches: 'Touches: one comes back every 10 years', close: 'Close',
-    seasons: ['Spring', 'Summer', 'Autumn', 'Winter'],
+    climate: (wet, warm) => spellName(wet, warm, ['Wet years', 'Dry years', 'Warm years', 'Cold years', 'Mild years']),
     clock: (y, s) => `Year ${y} · ${s}`,
     clockVillages: (y, s, n, p) => `Year ${y} · ${s}\n${n} villages · ${p} people`, // two lines: too long for one on a phone
     computing: (y) => `Computing to year ${y}`,
@@ -39,8 +40,16 @@ export const TEXT = {
   },
 };
 
+function spellName(wet, warm, n) {
+  const w = (wet - 1) / 0.25, t = warm / 0.6;     // how far each swing is from normal
+  if (Math.max(Math.abs(w), Math.abs(t)) < 0.6) return n[4];
+  return Math.abs(w) >= Math.abs(t) ? (w > 0 ? n[0] : n[1]) : (t > 0 ? n[2] : n[3]);
+}
+
 // object particle: 을/를 after a word, depending on whether its last syllable ends in a consonant
 const eul = (w) => { const c = w.charCodeAt(w.length - 1) - 0xac00; return c >= 0 && c < 11172 && c % 28 ? '을' : '를'; };
+// direction particle: (으)로 — no 으 after a vowel or after ㄹ
+const ro = (w) => { const c = (w.charCodeAt(w.length - 1) - 0xac00) % 28; return c === 0 || c === 8 ? '로' : '으로'; };
 
 // one line of a village's history
 export function storyLine(lang, e) {
@@ -54,6 +63,10 @@ export function storyLine(lang, e) {
       case 'riverGone': return 'The river moved away; wells only';
       case 'riverBack': return 'The river came back';
       case 'ruin': return 'Everyone left';
+      case 'moved': return 'The water took its ground; it moved to drier land';
+      case 'joined': return `The people of ${e.nameEn} joined`;
+      case 'merged': return `Joined ${e.nameEn}`;
+      case 'floodedOut': return `Under water; its people went to ${e.nameEn}`;
       default: return e.kind;
     }
   }
@@ -66,6 +79,10 @@ export function storyLine(lang, e) {
     case 'riverGone': return '강이 멀어져 우물에 기댐';
     case 'riverBack': return '강이 다시 가까워짐';
     case 'ruin': return '사람들이 모두 떠남';
+    case 'moved': return '물에 잠겨 마른 땅으로 옮김';
+    case 'joined': return `${e.name} 사람들이 합쳐 옴`;
+    case 'merged': return `${e.name}에 합쳐짐`;
+    case 'floodedOut': return `물에 잠겨 사람들이 ${e.name}${ro(e.name)} 감`;
     default: return e.kind;
   }
 }
