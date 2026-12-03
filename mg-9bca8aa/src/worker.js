@@ -26,7 +26,7 @@ let perf = null;      // ?perf: step and snapshot timings in the console
 
 function buffers() {
   return pool.pop() || {
-    dep: new Float32Array(N * N), vis: new Float32Array(N * N), spd: new Float32Array(N * N),
+    dep: new Float32Array(N * N), vis: new Float32Array(N * N), spd: new Float32Array(N * N), trace: new Float32Array(N * N),
   };
 }
 
@@ -44,6 +44,10 @@ function buffers() {
 const TAU = 30;           // flow averaged over about a year (1 year = 30 s): rivers hold their course
 const TAU_W = 3;          // depth averaged over about five weeks: floods still show, a passing cloud does not
 let slowQ = null, slowW = null, lastTime = 0;
+// Where rivers have run: 1 under a river now, fading over about 40 years once it has moved on,
+// so an old course stays faintly visible after a river shifts.
+const TAU_TRACE = 40 * YEAR;
+let trace = null;
 let m = null, tmp = null, blur = null;
 
 function prepare(b) {
@@ -55,6 +59,8 @@ function prepare(b) {
     lastTime = world.time;
   }
   const el = Math.max(0, world.time - lastTime);
+  if (!trace || trace.length !== n) trace = new Float32Array(n);
+  const fade = Math.exp(-el / TAU_TRACE);
   const a = 1 - Math.exp(-el / TAU), aw = 1 - Math.exp(-el / TAU_W);
   lastTime = world.time;
   for (let i = 0; i < n; i++) {
@@ -62,6 +68,8 @@ function prepare(b) {
     const sp = w > 0 ? Math.sqrt((U[i]) ** 2 + (V[i]) ** 2) : 0;
     b.spd[i] = sp;
     const q = slowQ[i] += (w * sp - slowQ[i]) * a;
+    const tr = q > 0.03 && !world.sea[i] ? 1 : trace[i] * fade;
+    trace[i] = tr; b.trace[i] = tr;
     // Thresholds from the measured spread (seed 7): the top ~10% of cells by flow carry a stream,
     // flow 0.01 and up; standing water counts from 0.03 deep (a metre or more).
     const deep = w > 0.03 ? Math.min(0.8, 0.1 + w * 4) : 0;
@@ -131,7 +139,7 @@ function snapshot() {
     people: world.villages.people,
     alive: world.villages.alive,
   };
-  const transfer = [b.dep.buffer, b.vis.buffer, b.spd.buffer];
+  const transfer = [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer];
   // The ground changes slowly: send it about twice a second when it has changed.
   if (world.terrainDirty && world.steps - lastTerrainSent > 40) {
     msg.terrain = terrain();
@@ -196,6 +204,7 @@ function startWorld(seed, years) {
   vis = null;
   slowQ = null;
   slowW = null;
+  trace = null;
   const steps = Math.round((years * YEAR) / DT);
   let done = 0;
   postMessage({ type: 'world', seed, terrain: terrain() });

@@ -58,10 +58,10 @@ function gridTexture() {
   t.needsUpdate = true;
   return t;
 }
-const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture() };
+const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture() };
 function setGrid(t, data) { t.image.data.set(data); t.needsUpdate = true; }
 const gridUniforms = {
-  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works },
+  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works }, tTrace: { value: tex.trace },
   tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd },
   uN: { value: N }, uC: { value: C }, uTop: { value: TOP }, uDetail: { value: 0.35 * N / 192 },
 };
@@ -72,7 +72,7 @@ const NOISE = `
     return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
   }`;
 const GRID = NOISE + `
-  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tDep, tVis, tSpd;
+  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tTrace, tDep, tVis, tSpd;
   uniform float uN, uC, uTop, uDetail;
   float fetchG(sampler2D t, ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(int(uN) - 1)), 0).r; }
   float lin(sampler2D t, vec2 g) {
@@ -111,10 +111,11 @@ const GRID = NOISE + `
   }`;
 // Both looks share these vertex shaders; only the colouring differs.
 const TERRAIN_VS = GRID + `
-  varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vDist; varying vec3 vN; varying vec2 vXZ;
+  varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vDist; varying vec3 vN; varying vec2 vXZ;
   void main() {
     vec2 g = position.xz + uC;
     vTree = lin(tTree, g);
+    vTrace = lin(tTrace, g);
     vWorks = lin(tWorks, g);
     vField = lin(tField, g);
     vWet = lin(tVis, g);
@@ -155,13 +156,15 @@ const terrainMat = new THREE.ShaderMaterial({
   vertexShader: TERRAIN_VS,
   fragmentShader: `
     uniform float uMaxH, uContour; uniform vec3 uLight;
-    varying float vH, vSoil, vFert, vTree, vWorks; varying vec3 vN;
+    varying float vH, vSoil, vFert, vTree, vWorks, vTrace, vWet; varying vec3 vN;
     void main() {
       float t = clamp(vH / uMaxH, 0.0, 1.0);
       vec3 low = vec3(0.03, 0.07, 0.18), mid = vec3(0.09, 0.27, 0.58), high = vec3(0.72, 0.83, 0.98);
       vec3 col = t < 0.6 ? mix(low, mid, t / 0.6) : mix(mid, high, pow((t - 0.6) / 0.4, 1.3));
       // forest is a deeper, greener shade; cleared land stays the plain map blue
       col = mix(col, col * vec3(0.55, 0.85, 0.75), vTree * 0.6);
+      // old river courses as faint pale lines
+      col = mix(col, vec3(0.45, 0.65, 0.85), smoothstep(0.12, 0.6, vTrace) * (1.0 - smoothstep(0.02, 0.12, vWet)) * 0.35);
       // levees and weirs as bright lines on the map
       col = mix(col, vec3(1.0, 0.78, 0.45), smoothstep(0.3, 0.8, vWorks) * 0.7);
       // Bare rock is a paler slate; fresh flood silt (fertile ground) leans teal.
@@ -215,7 +218,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
     uniform float uMaxH, uSnow, uScale; uniform vec3 uLight, uSky; uniform vec2 uFog;
-    varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vDist; varying vec3 vN; varying vec2 vXZ;
+    varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
       vec3 n = normalize(vN);
       float t = clamp(vH / uMaxH, 0.0, 1.0);
@@ -264,6 +267,9 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       col = mix(col, rock * (0.88 + nz * 0.24), rk);
       float sn = smoothstep(uSnow, uSnow + 0.05, t + (nz - 0.5) * 0.08) * (1.0 - smoothstep(0.42, 0.62, slope));
       col = mix(col, snow, sn);
+      // an old river course the water has left: a darker, damp-meadow strip
+      float old = smoothstep(0.12, 0.6, vTrace) * (1.0 - smoothstep(0.02, 0.12, vWet));
+      col = mix(col, col * vec3(0.80, 0.90, 0.82), old * 0.7);
       // works built by villages: an earth levee (1) is a pale grassy bank, a weir (2) grey stone
       float lev = smoothstep(0.3, 0.8, vWorks) * (1.0 - smoothstep(1.2, 1.6, vWorks));
       float dam = smoothstep(1.3, 1.8, vWorks);
@@ -677,7 +683,7 @@ function useTerrain(t) {
 
 function useSnapshot(m) {
   const b = m.b;
-  setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd);
+  setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd); setGrid(tex.trace, b.trace);
   if (m.terrain) useTerrain(m.terrain);
   drawClouds(m.clouds);
   drawVillages(m.villages);
@@ -707,7 +713,7 @@ function useSnapshot(m) {
   if (key !== springsKey || m.terrain) { springsKey = key; rebuildSprings(m.springs, m.stones); }
   showTouches(m.touches);
   // hand the buffers back so the worker can reuse them, and ask for the next picture
-  worker.postMessage({ type: 'want', b }, [b.dep.buffer, b.vis.buffer, b.spd.buffer]);
+  worker.postMessage({ type: 'want', b }, [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer]);
 }
 
 worker.onmessage = (e) => {

@@ -270,6 +270,12 @@ export class World {
     // Before anyone arrives the land is forest wherever forest can grow.
     this.forestRoom();
     this.T.set(this.TK);
+    // Sea: the lowest ~7% of the land lies under it, filled from the map edge inward.
+    this.sea = new Uint8Array(N * N);
+    const sorted = Float32Array.from(this.H).sort();
+    this.seaLevel = sorted[Math.floor(sorted.length * 0.07)];
+    this.findSea();
+    for (let i = 0; i < N * N; i++) if (this.sea[i]) this.W[i] = this.seaLevel - this.H[i];
     // Tuning.
     this.friction = 0.6;      // per second, fraction of pipe flux lost (keeps rivers from speeding up forever)
     this.shallowDrag = 0;     // extra friction for thin water (per second, divided by depth + 0.05)
@@ -449,9 +455,11 @@ export class World {
         U[i] = u; V[i] = v;
       }
     }
-    // The border is the sea: whatever reaches it leaves the map.
-    for (let k = 0; k < N; k++) {
-      W[k] = 0; W[(N - 1) * N + k] = 0; W[k * N] = 0; W[k * N + N - 1] = 0;
+    // The border is the open sea: its water stands at sea level (where the ground is above sea
+    // level there, water simply leaves the map).
+    const sl = this.seaLevel;
+    for (let k = 0; k < N; k++) for (const i of [k, (N - 1) * N + k, k * N, k * N + N - 1]) {
+      W[i] = Math.max(0, sl - H[i]);
     }
     // 4. Ground: running water digs and drops soil; over-steep soil slides down.
     if (this.erosion) {
@@ -489,7 +497,7 @@ export class World {
       // The ground height stays the same; only the boundary between rock and soil moves down.
       const D = this.D;
       if (slow) for (let i = 0; i < D.length; i++) D[i] += 10 * years * this.weathering * Math.exp(-D[i] / 0.1);
-      if (slow) this.forest(10 * years);
+      if (slow) { this.forest(10 * years); this.findSea(); }
       // Groundwater as a slow bucket: plants draw some up and breathe it out (evapotranspiration),
       // and some seeps back out to the surface at a steady rate (baseflow), about 60% of the store
       // a year. Seeped water runs downhill like rain and is what keeps rivers going in dry months.
@@ -555,6 +563,24 @@ export class World {
     }
     S.set(S2);
     if (changed) this.terrainDirty = true;
+  }
+
+  // Cells under sea level that the sea reaches from the edge (flood fill). Recomputed now and
+  // then, since a delta can build land up out of the sea.
+  findSea() {
+    const { N, H, sea } = this, sl = this.seaLevel;
+    sea.fill(0);
+    const q = [];
+    for (let k = 0; k < N; k++) for (const i of [k, (N - 1) * N + k, k * N, k * N + N - 1]) {
+      if (H[i] < sl && !sea[i]) { sea[i] = 1; q.push(i); }
+    }
+    for (let h = 0; h < q.length; h++) {
+      const i = q[h], x = i % N;
+      for (const j of [x > 0 ? i - 1 : -1, x < N - 1 ? i + 1 : -1, i - N, i + N]) {
+        if (j < 0 || j >= N * N || sea[j] || H[j] >= sl) continue;
+        sea[j] = 1; q.push(j);
+      }
+    }
   }
 
   // ---- works built by villages ----
@@ -627,7 +653,7 @@ export class World {
       const soil = smooth(0.005, 0.03, D[i]);
       // very flat low ground (river plains) is a mix of meadow, marsh and woods
       const plain = 0.35 + 0.65 * smooth(0.05, 0.4, slope) + 0.65 * smooth(0.12, 0.3, t);
-      TK[i] = WY[i] > 0.02 ? 0 : alt * steep * soil * Math.min(1, plain);
+      TK[i] = WY[i] > 0.02 || (this.sea && this.sea[i]) ? 0 : alt * steep * soil * Math.min(1, plain);
     }
   }
 

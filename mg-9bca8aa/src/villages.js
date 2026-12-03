@@ -94,7 +94,12 @@ export class Villages {
     }
     if (first && prev && crossings > 0) crossings--; // a run that wraps around the start counts once
     ringH /= ringN;
-    const edge = Math.min(x, y, N - 1 - x, N - 1 - y) / k;
+    // how close the sea is
+    let seaNear = 99;
+    const SR = Math.round(10 * k);
+    for (let dy = -SR; dy <= SR; dy += 2) for (let dx = -SR; dx <= SR; dx += 2) {
+      if (w.sea[at(x + dx, y + dy)]) seaNear = Math.min(seaNear, Math.hypot(dx, dy) / k);
+    }
     const relief = top * 0.08;                      // about 120 m
     const enclosed = (ringH - h0) / relief;         // >0: surrounded by higher ground
     const flat = (ringMax - ringMin) < top * 0.03;
@@ -113,7 +118,7 @@ export class Villages {
     // first parts, strongest first
     const firsts = [];
     if (crossings >= 3) firsts.push(['두물', 1.5]);
-    if (edge < 10) firsts.push(['갯', 1.0 - edge / 12]);
+    if (seaNear < 10) firsts.push(['갯', 1.1 - seaNear / 12]);
     if (wet > 0.15) firsts.push([flat ? '늪' : '못', 0.6 + wet]);
     if (springs) firsts.push(['샘', 1.2]);
     if (silt > 1.5) firsts.push([silt > 4 ? '모래' : '버들', 0.5 + Math.min(0.5, silt / 10)]);
@@ -257,7 +262,8 @@ export class Villages {
     const q = [];
     for (let i = 0; i < n; i++) {
       // reliable water: about the top 5% of cells by 3-year flow (seed 7 measured), or a lake
-      if (QY[i] > 0.02 || WY[i] > 0.02) { dist[i] = 0; q.push(i); } else dist[i] = 1e9;
+      // (sea water is salt: it is not water to live by)
+      if ((QY[i] > 0.02 || WY[i] > 0.02) && !this.w.sea[i]) { dist[i] = 0; q.push(i); } else dist[i] = 1e9;
     }
     // breadth-first distance in cells from reliable water
     for (let h = 0; h < q.length; h++) {
