@@ -440,43 +440,53 @@ const ROOF_STYLES = [
   [0.74, 0.62, 0.40], // thatch
 ];
 
-// Where a village's houses go: along a main street that follows the contour (so it runs level
-// across a slope), with a cross street once the village is big. Slots nearest the centre fill
-// first; slots in water or on steep ground are skipped.
-function layoutVillage(id, x, y, pop, out, streets) {
-  const k = N / 192, hs = 0.75 * k;           // a house is about 0.75 cells long (drawn larger than life)
+// Where a village's houses go, the way many old villages sit: against the hill with the water and
+// fields in front. The cluster's centre is nudged uphill from the village point; houses are added
+// one by one next to houses already there (a little apart, unevenly), skipping water, steep ground
+// and overlaps, nearest the centre first. Each faces downhill, its ridge along the contour.
+function slopeAt(x, y) {
   const hx = (xx, yy) => heightAt(xx - C, yy - C);
-  const gx = hx(x + 1, y) - hx(x - 1, y), gz = hx(x, y + 1) - hx(x, y - 1);
-  const ang = Math.abs(gx) + Math.abs(gz) > 0.02 * k ? Math.atan2(gz, gx) + Math.PI / 2 : hash(id, 7) * Math.PI;
+  return [hx(x + 1, y) - hx(x - 1, y), hx(x, y + 1) - hx(x, y - 1)];
+}
+function layoutVillage(id, x, y, pop, out) {
+  const k = N / 192, hs = 0.75 * k;           // a house is about 0.75 cells long (drawn larger than life)
+  const [gx, gz] = slopeAt(x, y);
+  const gl = Math.hypot(gx, gz);
+  const up = gl > 0.02 * k ? [gx / gl, gz / gl] : [Math.cos(hash(id, 7) * 6.28), Math.sin(hash(id, 7) * 6.28)];
+  const ridge = Math.atan2(up[1], up[0]) + Math.PI / 2;  // along the contour
   const n = Math.max(3, Math.min(60, Math.round(pop / 3.5)));
-  const L = (1.0 + Math.sqrt(pop) * 0.32) * k;
-  const lines = [[ang, L]];
-  if (pop > 60) lines.push([ang + Math.PI / 2 + (hash(id, 8) - 0.5) * 0.5, L * 0.65]);
-  const slots = [];
-  for (const [a, len] of lines) {
-    const dx = Math.cos(a), dz = Math.sin(a);
-    for (let row = 1; row <= 2; row++) for (let t = -len; t <= len; t += hs * 1.15) for (const side of [-1, 1]) {
-      const off = side * hs * (0.75 + (row - 1) * 1.1);
-      slots.push({ x: x + dx * t - dz * off, y: y + dz * t + dx * off, a, d: Math.abs(t) + (row - 1) * len * 0.7 });
-    }
-    streets.push([x - dx * len, y - dz * len, x + dx * len, y + dz * len]);
-  }
-  slots.sort((p, q) => p.d - q.d);
-  let placed = 0;
+  const Rmax = (1.0 + Math.sqrt(pop) * 0.38) * k;
+  const cx = x + up[0] * Rmax * 0.25, cy = y + up[1] * Rmax * 0.25;
+  const hx = (xx, yy) => heightAt(xx - C, yy - C);
+  const ok = (px, py, mine) => {
+    if (px < 1 || py < 1 || px > N - 2 || py > N - 2) return false;
+    if (Math.hypot(px - cx, py - cy) > Rmax) return false;
+    if (waterSeen[Math.round(py) * N + Math.round(px)] > 0.07) return false;
+    const sl = Math.abs(hx(px + 0.5, py) - hx(px - 0.5, py)) + Math.abs(hx(px, py + 0.5) - hx(px, py - 0.5));
+    if (sl > 0.6 * k) return false;
+    return !mine.some((o) => Math.hypot(o.x - px, o.y - py) < hs * 1.15);
+  };
   const mine = [];
-  for (const sl of slots) {
-    if (placed >= n) break;
-    // no two houses on top of each other (where the streets cross, or rows meet)
-    if (mine.some((o) => Math.hypot(o.x - sl.x, o.y - sl.y) < hs * 0.95)) continue;
-    if (sl.x < 1 || sl.y < 1 || sl.x > N - 2 || sl.y > N - 2) continue;
-    if (waterSeen[Math.round(sl.y) * N + Math.round(sl.x)] > 0.07) continue;
-    const slope = Math.abs(hx(sl.x + 0.5, sl.y) - hx(sl.x - 0.5, sl.y)) + Math.abs(hx(sl.x, sl.y + 0.5) - hx(sl.x, sl.y - 0.5));
-    if (slope > 0.6 * k) continue;
-    const j = placed++;
-    mine.push(sl);
-    out.push({ x: sl.x + (hash(id, j + 500) - 0.5) * 0.25 * hs, y: sl.y + (hash(id, j + 600) - 0.5) * 0.25 * hs,
-      a: sl.a + (hash(id, j + 700) - 0.5) * 0.3, s: hs * (0.85 + hash(id, j + 800) * 0.35), id, j });
+  if (ok(cx, cy, mine)) mine.push({ x: cx, y: cy });
+  else if (ok(x, y, mine)) mine.push({ x, y });
+  else return;
+  let seed = 0;
+  while (mine.length < n && seed < n * 30) {
+    // try a handful of spots next to existing houses; keep the one nearest the centre
+    let best = null, bs = Infinity;
+    for (let t = 0; t < 10; t++, seed++) {
+      const from = mine[Math.floor(hash(id, 1000 + seed) * mine.length)];
+      const a = hash(id, 2000 + seed) * 6.2832, d = hs * (1.2 + hash(id, 3000 + seed) * 0.7);
+      const px = from.x + Math.cos(a) * d, py = from.y + Math.sin(a) * d;
+      if (!ok(px, py, mine)) continue;
+      const score = Math.hypot(px - cx, py - cy) + hash(id, 4000 + seed) * hs;
+      if (score < bs) { bs = score; best = { x: px, y: py }; }
+    }
+    if (!best) { seed += 10; if (seed > n * 30) break; continue; }
+    mine.push(best);
   }
+  mine.forEach((m, j) => out.push({ x: m.x, y: m.y, a: ridge + (hash(id, j + 700) - 0.5) * 0.5,
+    s: hs * (0.85 + hash(id, j + 800) * 0.35), id, j }));
 }
 
 // Fields: flat, dry, not rocky ground within a village's field circle (as the model keeps open)
@@ -487,7 +497,10 @@ function drawFields(alive) {
   for (const [id, x, y, pop] of alive) {
     // an uneven edge: the reach of the fields wobbles with direction, different for each village
     const p1 = hash(id, 41) * 6.28, p2 = hash(id, 42) * 6.28, p3 = hash(id, 43) * 6.28;
-    const reach = (a) => 0.8 + 0.22 * Math.sin(2 * a + p1) + 0.15 * Math.sin(3 * a + p2) + 0.1 * Math.sin(5 * a + p3);
+    // fields spread further downhill (toward the water) than up the slope behind the village
+    const [gx, gz] = slopeAt(x, y), gl = Math.hypot(gx, gz) || 1;
+    const reach = (a) => (0.8 + 0.22 * Math.sin(2 * a + p1) + 0.15 * Math.sin(3 * a + p2) + 0.1 * Math.sin(5 * a + p3))
+      * (1 - 0.35 * (Math.cos(a) * gx + Math.sin(a) * gz) / gl);
     const rf = (1.5 + Math.sqrt(pop) * 0.25) * k * 1.4, r = Math.ceil(rf * 1.5);
     for (let yy = y - r; yy <= y + r; yy++) for (let xx = x - r; xx <= x + r; xx++) {
       if (xx < 1 || yy < 1 || xx > N - 2 || yy > N - 2) continue;
@@ -545,13 +558,13 @@ function drawVillages(list) {
   lightGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
   lightGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
   lightGeo.setAttribute('aKind', new THREE.Float32BufferAttribute(kind, 1));
-  // houses and streets for the natural look
-  const homes = [], streets = [];
+  // houses for the natural look
+  const homes = [];
   for (const [id, x, y, pop, ruin] of list) {
     if (ruin) {
       for (let j = 0; j < 3; j++) homes.push({ x: x + (hash(id, j) - 0.5) * 2 * k, y: y + (hash(id, j + 9) - 0.5) * 2 * k,
         a: hash(id, j + 3) * 3, s: 0.7 * k, id, j, ruin: true });
-    } else layoutVillage(id, x, y, pop, homes, streets);
+    } else layoutVillage(id, x, y, pop, homes);
   }
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
   const p3 = new THREE.Vector3(), s3 = new THREE.Vector3(), wall = new THREE.Color(), roofC = new THREE.Color();
@@ -570,7 +583,9 @@ function drawVillages(list) {
     else wall.setRGB(0.92 - v * 0.08, 0.89 - v * 0.08, 0.83 - v * 0.06);
     bodies.setColorAt(h, wall);
     // each village mostly one roof style, with a few others mixed in
-    const style = hash(home.id, 31) < 0.8 ? Math.floor(hash(home.id, 32) * 3) : Math.floor(v * 3);
+    // a village's main style: tiles about 45%, thatch 35%, slate 20%
+    const pickStyle = (r) => (r < 0.45 ? 0 : r < 0.8 ? 2 : 1);
+    const style = hash(home.id, 31) < 0.8 ? pickStyle(hash(home.id, 32)) : pickStyle(v);
     const [r, g, b] = ROOF_STYLES[hash(home.id, home.j + 950) < 0.85 ? style : (style + 1) % 3];
     roofC.setRGB(r * (0.9 + v * 0.2), g * (0.9 + v * 0.2), b * (0.9 + v * 0.2));
     roofs.setColorAt(h, roofC);
@@ -609,15 +624,6 @@ function drawVillages(list) {
     for (let t = 1; t <= steps; t++) {
       const nx = v[1] + (best[1] - v[1]) * t / steps, ny = v[2] + (best[2] - v[2]) * t / steps;
       seg.push(px - c, ground(px, py) + 0.25, py - c, nx - c, ground(nx, ny) + 0.25, ny - c);
-      px = nx; py = ny;
-    }
-  }
-  for (const [x0, y0, x1, y1] of streets) {
-    const steps = Math.max(2, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
-    let px = x0, py = y0;
-    for (let t = 1; t <= steps; t++) {
-      const nx = x0 + (x1 - x0) * t / steps, ny = y0 + (y1 - y0) * t / steps;
-      if (!wet(px, py) && !wet(nx, ny)) seg.push(px - c, ground(px, py) + 0.25, py - c, nx - c, ground(nx, ny) + 0.25, ny - c);
       px = nx; py = ny;
     }
   }
