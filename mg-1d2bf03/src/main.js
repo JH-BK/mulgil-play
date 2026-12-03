@@ -111,9 +111,13 @@ const GRID = NOISE + `
   }`;
 // Both looks share these vertex shaders; only the colouring differs.
 const TERRAIN_VS = GRID + `
-  varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vDist; varying vec3 vN; varying vec2 vXZ;
+  varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
   void main() {
     vec2 g = position.xz + uC;
+    // cavity: how far this point lies below the ground about two cells around it
+    // (hollows and valley floors darker, ridges lighter), so the relief reads crisply
+    float around = (lin(tH, g + vec2(2.0, 0.0)) + lin(tH, g - vec2(2.0, 0.0)) + lin(tH, g + vec2(0.0, 2.0)) + lin(tH, g - vec2(0.0, 2.0))) * 0.25;
+    vCav = clamp((around - lin(tH, g)) / (uTop * 0.03), -1.0, 1.0);
     vTree = lin(tTree, g);
     vTrace = lin(tTrace, g);
     vWorks = lin(tWorks, g);
@@ -218,7 +222,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
     uniform float uMaxH, uSnow, uScale; uniform vec3 uLight, uSky; uniform vec2 uFog;
-    varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vDist; varying vec3 vN; varying vec2 vXZ;
+    varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
       vec3 n = normalize(vN);
       float t = clamp(vH / uMaxH, 0.0, 1.0);
@@ -245,8 +249,33 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       // forest where the model has it: darker green, a little patchy
       // (no autumn colour: at a year every few seconds it flashed on and off like orange stains)
       vec3 woods = forest * (0.9 + c0 * 0.16);
-      // groves: thin cover reads as meadow with scattered trees, dense cover as woods
-      col = mix(col, woods, smoothstep(0.35, 0.85, vTree + (nz - 0.5) * 0.35));
+      // a crisp, ragged forest edge: a narrow cut-off shifted by fine noise, anti-aliased to a pixel
+      float edgeN = vnoise(q * 1.7) * 0.6 + vnoise(q * 4.3) * 0.4;
+      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35;
+      float fw = max(fwidth(fv), 0.01);
+      float inWoods = smoothstep(0.5 - fw, 0.5 + fw, fv);
+      // single tree crowns up close: round crowns on a jittered grid, lit on the sun side,
+      // with dark gaps between them
+      float crowns = 0.0, crownShade = 1.0;
+      if (near > 0.01 && inWoods > 0.0) {
+        vec2 tq = vXZ * uScale * 2.6;
+        vec2 cell = floor(tq), f = fract(tq);
+        float dmin = 9.0; vec2 toC = vec2(0.0);
+        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+          vec2 o = vec2(float(i), float(j));
+          vec2 pt = o + vec2(hash(cell + o), hash(cell + o + 3.7)) * 0.8 + 0.1;
+          vec2 dv = pt - f;
+          float dd = length(dv);
+          if (dd < dmin) { dmin = dd; toC = dv; }
+        }
+        float r = 0.42 + hash(cell + 9.1) * 0.12;
+        crowns = 1.0 - smoothstep(r - 0.08, r, dmin);
+        // light from the sun side of each crown, shadow on the other
+        crownShade = 0.72 + 0.5 * clamp(dot(normalize(-toC + 1e-4), normalize(uLight.xz)) * (dmin / r), -0.6, 0.6);
+        crownShade = mix(0.62, crownShade, crowns);             // gaps between crowns are dark
+        crownShade = mix(1.0, crownShade, near);
+      }
+      col = mix(col, woods * crownShade, inWoods);
       // farmland around villages: a patchwork of plots, each with its own crop and furrow direction
       float fld = smoothstep(0.15, 0.55, vField);
       if (fld > 0.0) {
@@ -278,10 +307,11 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       // ground along the water is damp: darker and a little greener, so the shore blends in
       col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.02, 0.2, vWet));
       float d = max(dot(n, uLight), 0.0);
-      vec3 lit = col * (0.58 + 0.55 * d) + vec3(0.03, 0.05, 0.08) * n.y;
+      vec3 lit = col * (0.46 + 0.72 * d) + vec3(0.03, 0.05, 0.08) * n.y;
       lit *= 0.95 + nz * 0.1;
+      lit *= 1.0 - 0.22 * clamp(vCav, 0.0, 1.0) + 0.08 * clamp(-vCav, 0.0, 1.0);
       float haze = smoothstep(uFog.x, uFog.y, vDist);
-      gl_FragColor = vec4(mix(lit, uSky, haze * 0.55), 1.0);
+      gl_FragColor = vec4(mix(lit, uSky, haze * 0.35), 1.0);
     }`,
 });
 const naturalWaterMat = new THREE.ShaderMaterial({
@@ -309,9 +339,13 @@ const naturalWaterMat = new THREE.ShaderMaterial({
       float fres = pow(1.0 - max(dot(n, vView), 0.0), 4.0);
       col = mix(col, uSky * 0.95, fres * 0.5) + spec * 0.35;
       float haze = smoothstep(uFog.x, uFog.y, vDist);
-      // soft edge, and shallow water lets the ground show through
-      float a = smoothstep(0.04, 0.12, vW) * (0.72 + 0.22 * depth);
-      gl_FragColor = vec4(mix(col, uSky, haze * 0.55), a);
+      // a crisp edge (about a pixel wide whatever the distance) with a thin light rim where it
+      // meets the land; shallow water still lets the ground show through
+      float ew = max(fwidth(vW), 0.004);
+      float a = smoothstep(0.07 - ew, 0.07 + ew, vW) * (0.78 + 0.2 * depth);
+      float rim = 1.0 - smoothstep(0.07 + ew, 0.07 + ew * 3.0, vW);
+      col = mix(col, vec3(0.86, 0.93, 0.95), rim * 0.25);
+      gl_FragColor = vec4(mix(col, uSky, haze * 0.35), a);
     }`,
 });
 
