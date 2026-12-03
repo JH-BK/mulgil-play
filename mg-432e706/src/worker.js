@@ -124,33 +124,102 @@ function prepare(b) {
   }
 }
 
+// ---- the engine: the C++ core as WebAssembly when it loads, the JavaScript model otherwise ----
+// Both give the worker the same few calls. The WebAssembly core is the same code that will run in
+// the Godot build (core/*.cpp) and is about twice as fast; ?core=js keeps the JavaScript model.
+let Core = null;          // the WebAssembly module, once loaded
+let eng = null;
+let stepCount = 0;
+async function loadCore() {
+  try {
+    const { default: createCore } = await import('./core/mulgil-core.mjs');
+    Core = await createCore();
+  } catch (e) {
+    Core = null;
+  }
+}
+
+function jsEngine(seed) {
+  world = new World(N, seed);
+  vis = null; slowQ = null; slowW = null; trace = null;
+  return {
+    kind: 'js',
+    year: () => world.year,
+    step: (dt) => world.step(dt),
+    prepare: (b) => prepare(b),
+    state: (sel) => ({
+      year: world.year, wet: world.clim.wet, warm: world.clim.warm,
+      clouds: world.clouds.map((c) => [c.x, c.y, c.r, c.power]),
+      springs: world.springs.map((s) => [s.x, s.y]),
+      stones: world.stones.map((s) => [s.x, s.y]),
+      touches: world.touches,
+      story: storyOf(sel),
+      villages: world.villages.list.map((v) => [v.id, v.x, v.y, Math.round(v.pop), v.ruinSince ? 1 : 0]),
+      people: world.villages.people,
+      alive: world.villages.alive,
+    }),
+    terrain: () => ({ H: world.H.slice(), D: world.D.slice(), F: world.F.slice(), T: world.T.slice(), works: world.works.slice() }),
+    dirty: () => world.terrainDirty,
+    clearDirty: () => { world.terrainDirty = false; },
+    // 0 done, 1 no touch left, 2 a spring taken away (free)
+    touch: (tool, x, y) => {
+      const near = world.springs.findIndex((s) => Math.sqrt((s.x - x) ** 2 + (s.y - y) ** 2) < 4 * world.k);
+      if (tool === 'spring' && near >= 0) { world.springs.splice(near, 1); return 2; }
+      if (tool === 'spring' && world.springs.length >= 12) return 0;
+      if (!world.spendTouch()) return 1;
+      if (tool === 'stone') world.placeStone(x, y);
+      else if (tool === 'rain') world.callRain(x, y);
+      else if (tool === 'tree') world.plantTrees(x, y);
+      else world.addSpring(x, y);
+      return 0;
+    },
+    demo: (n) => { for (const s of world.pickHighSpots(n)) world.addSpring(s.x, s.y); },
+    free: () => {},
+  };
+}
+
+function wasmEngine(seed) {
+  const M = Core, n = N * N;
+  const c = M._mg_new(N, seed);
+  // views are made fresh each time: the module's memory can grow and move
+  const grid = (k) => new Float32Array(M.HEAPF32.buffer, M._mg_grid(c, k), n);
+  const disp = (k) => new Float32Array(M.HEAPF32.buffer, M._mg_disp(c, k), n);
+  const TOOLS = { stone: 0, rain: 1, tree: 2, spring: 3 };
+  return {
+    kind: 'wasm',
+    year: () => M._mg_year(c),
+    step: (dt) => M._mg_step(c, dt, 1),
+    prepare: (b) => {
+      M._mg_prepare(c);
+      b.dep.set(disp(0)); b.vis.set(disp(1)); b.spd.set(disp(2)); b.trace.set(disp(3));
+    },
+    state: (sel) => JSON.parse(M.UTF8ToString(M._mg_state(c, sel || 0))),
+    terrain: () => ({ H: grid(0).slice(), D: grid(1).slice(), F: grid(2).slice(), T: grid(3).slice(), works: grid(4).slice() }),
+    dirty: () => M._mg_terrain_dirty(c, 0) === 1,
+    clearDirty: () => { M._mg_terrain_dirty(c, 1); },
+    touch: (tool, x, y) => M._mg_touch(c, TOOLS[tool] ?? 3, x, y),
+    demo: (k) => M._mg_demo(c, k),
+    free: () => M._mg_free(c),
+  };
+}
+
 function snapshot() {
   const b = buffers();
-  prepare(b);
-  const msg = {
-    type: 'snap', b,
-    year: world.year, wet: world.clim.wet, warm: world.clim.warm,
-    clouds: world.clouds.map((c) => [c.x, c.y, c.r, c.power]),
-    springs: world.springs.map((s) => [s.x, s.y]),
-    stones: world.stones.map((s) => [s.x, s.y]),
-    touches: world.touches,
-    story: storyOf(selected),
-    villages: world.villages.list.map((v) => [v.id, v.x, v.y, Math.round(v.pop), v.ruinSince ? 1 : 0]),
-    people: world.villages.people,
-    alive: world.villages.alive,
-  };
+  eng.prepare(b);
+  const msg = { type: 'snap', b, ...eng.state(selected) };
+  if (!selected) msg.story = null;
   const transfer = [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer];
   // The ground changes slowly: send it about twice a second when it has changed.
-  if (world.terrainDirty && world.steps - lastTerrainSent > 40) {
-    msg.terrain = terrain();
+  if (eng.dirty() && stepCount - lastTerrainSent > 40) {
+    msg.terrain = eng.terrain();
     transfer.push(...Object.values(msg.terrain).map((a) => a.buffer));
-    world.terrainDirty = false;
-    lastTerrainSent = world.steps;
+    eng.clearDirty();
+    lastTerrainSent = stepCount;
   }
   postMessage(msg, transfer);
 }
 
-// The picked village's story, sent with every picture while it is picked.
+// The picked village's story (JavaScript model), sent with every picture while it is picked.
 let selected = 0;
 function storyOf(id) {
   if (!id) return null;
@@ -163,10 +232,6 @@ function storyOf(id) {
   };
 }
 
-function terrain() {
-  return { H: world.H.slice(), D: world.D.slice(), F: world.F.slice(), T: world.T.slice(), works: world.works.slice() };
-}
-
 function loop() {
   if (!running) return;
   const now = performance.now();
@@ -174,14 +239,15 @@ function loop() {
   const due = ((now - wallStart) / 1000) * rate;
   const t0 = performance.now();
   while (simClock < due && performance.now() - t0 < BATCH_MS) {
-    world.step(DT);
+    eng.step(DT);
+    stepCount++;
     simClock += DT;
     if (perf) perf.steps++;
   }
   if (perf) {
     perf.busy += performance.now() - t0;
     if (now - perf.t > 3000) {
-      postMessage({ type: "perf", text: `worker steps/s ${(perf.steps * 1000 / (now - perf.t)).toFixed(0)} (target ${(RATE * (fast ? 3 : 1) / DT).toFixed(0)}), ms/step ${(perf.busy / Math.max(1, perf.steps)).toFixed(2)}, snapshot ms ${(perf.snapMs / Math.max(1, perf.snaps)).toFixed(2)} x${perf.snaps}` });
+      postMessage({ type: "perf", text: `worker (${eng.kind}) steps/s ${(perf.steps * 1000 / (now - perf.t)).toFixed(0)} (target ${(RATE * (fast ? 3 : 1) / DT).toFixed(0)}), ms/step ${(perf.busy / Math.max(1, perf.steps)).toFixed(2)}, snapshot ms ${(perf.snapMs / Math.max(1, perf.snaps)).toFixed(2)} x${perf.snaps}` });
       perf.t = now; perf.steps = 0; perf.busy = 0; perf.snapMs = 0; perf.snaps = 0;
     }
   }
@@ -198,28 +264,28 @@ function loop() {
   if (simClock < due) soon(); else setTimeout(loop, 4);
 }
 
+let useWasm = true;
 function startWorld(seed, years) {
   running = false;
-  world = new World(N, seed);
-  vis = null;
-  slowQ = null;
-  slowW = null;
-  trace = null;
+  if (eng) eng.free();
+  eng = useWasm && Core ? wasmEngine(seed) : jsEngine(seed);
+  stepCount = 0;
+  lastTerrainSent = -1;
   const steps = Math.round((years * YEAR) / DT);
   let done = 0;
-  postMessage({ type: 'world', seed, terrain: terrain() });
+  postMessage({ type: 'world', seed, engine: eng.kind, terrain: eng.terrain() });
   const ff = () => {
     const t0 = performance.now();
-    while (done < steps && performance.now() - t0 < 50) { world.step(DT); done++; }
+    while (done < steps && performance.now() - t0 < 50) { eng.step(DT); done++; stepCount++; }
     if (done < steps) {
-      postMessage({ type: 'progress', year: world.year });
+      postMessage({ type: 'progress', year: eng.year() });
       setTimeout(ff, 0);
       return;
     }
     if (steps) {
-      const t = terrain();
+      const t = eng.terrain();
       postMessage({ type: 'terrain', terrain: t }, Object.values(t).map((a) => a.buffer));
-      world.terrainDirty = false;
+      eng.clearDirty();
     }
     simClock = 0;
     wallStart = performance.now();
@@ -230,10 +296,21 @@ function startWorld(seed, years) {
   ff();
 }
 
-onmessage = (e) => {
+onmessage = async (e) => {
   const m = e.data;
-  if (m.type === 'init') { N = m.N; if (m.perf) perf = { t: performance.now(), steps: 0, busy: 0, snapMs: 0, snaps: 0 }; startWorld(m.seed, m.years || 0); }
-  else if (m.type === 'new') startWorld(m.seed, 0);
+  if (m.type === 'init') {
+    N = m.N;
+    if (m.perf) perf = { t: performance.now(), steps: 0, busy: 0, snapMs: 0, snaps: 0 };
+    useWasm = m.core !== 'js';
+    if (useWasm) await loadCore();
+    startWorld(m.seed, m.years || 0);
+    for (const q of queued) onmessage({ data: q });
+    queued = null;
+    return;
+  }
+  // messages that arrive while the core is still loading wait their turn
+  if (queued) { queued.push(m); return; }
+  if (m.type === 'new') startWorld(m.seed, 0);
   else if (m.type === 'want') { if (m.b) pool.push(m.b); wanted = true; }
   else if (m.type === 'fast') {
     // keep the simulated clock continuous when the speed changes
@@ -242,19 +319,11 @@ onmessage = (e) => {
     wallStart = now - (simClock / (RATE * (fast ? 3 : 1))) * 1000;
   }
   else if (m.type === 'touch') {
-    // tapping an existing spring takes it away, free; everything else costs one touch
-    const near = world.springs.findIndex((s) => Math.sqrt((s.x - m.x) ** 2 + (s.y - m.y) ** 2) < 4 * world.k);
-    if (m.tool === 'spring' && near >= 0) { world.springs.splice(near, 1); return; }
-    if (m.tool === 'spring' && world.springs.length >= 12) return;
-    if (!world.spendTouch()) { postMessage({ type: 'nope' }); return; }
-    if (m.tool === 'stone') world.placeStone(m.x, m.y);
-    else if (m.tool === 'rain') world.callRain(m.x, m.y);
-    else if (m.tool === 'tree') world.plantTrees(m.x, m.y);
-    else world.addSpring(m.x, m.y);
-    lastTerrainSent = -1e9; // show a new stone at once
+    const r = eng.touch(m.tool, m.x, m.y);
+    if (r === 1) postMessage({ type: 'nope' });
+    else if (r === 0) lastTerrainSent = -1e9; // show a new stone at once
   }
   else if (m.type === 'select') selected = m.id || 0;
-  else if (m.type === 'demo') {
-    for (const s of world.pickHighSpots(m.count)) world.addSpring(s.x, s.y);
-  }
+  else if (m.type === 'demo') eng.demo(m.count);
 };
+let queued = [];

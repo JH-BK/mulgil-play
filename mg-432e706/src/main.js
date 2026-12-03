@@ -753,6 +753,7 @@ function useSnapshot(m) {
 worker.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'world') {
+    if (params.has('perf')) console.log('engine', m.engine);
     seed = m.seed;
     useTerrain(m.terrain);
     const u = new URL(location.href);
@@ -1046,7 +1047,7 @@ if (params.has('zoom')) {
 if (params.has('clean')) document.body.classList.add('clean');
 
 // ?years=30 runs 30 years before showing; ?demo=3 puts 3 springs on high ground.
-worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0), perf: params.has('perf') });
+worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0), perf: params.has('perf'), core: params.get('core') });
 if (params.has('demo')) {
   worker.postMessage({ type: 'demo', count: +params.get('demo') || 3 });
   ui.hint.classList.add('gone');
