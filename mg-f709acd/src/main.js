@@ -550,7 +550,7 @@ let villageList = [];   // latest [id, x, y, pop, ruin] from the worker
 let picked = 0;
 let storyKey = '';
 const storyEl = {
-  box: document.getElementById('story'), name: document.getElementById('storyName'),
+  box: document.getElementById('story'), name: document.getElementById('storyName'), meaning: document.getElementById('storyMeaning'),
   now: document.getElementById('storyNow'), facts: document.getElementById('storyFacts'),
   log: document.getElementById('storyLog'),
 };
@@ -583,6 +583,7 @@ function showStory(st) {
   if (key === storyKey) return;
   storyKey = key;
   storyEl.name.textContent = st.name;
+  storyEl.meaning.textContent = st.meaning ? `이름 풀이: ${st.meaning}` : '';
   storyEl.now.textContent = st.ruin
     ? `폐허 · ${st.ruin}년에 비었어요 · 가장 많을 때 ${st.peak}명`
     : `${st.pop}명 · 가장 많을 때 ${st.peak}명 · 땅이 먹여 살릴 수 있는 수 ${st.cap}명`;

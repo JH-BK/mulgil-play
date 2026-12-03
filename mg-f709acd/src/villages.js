@@ -9,11 +9,20 @@
 
 export const TICK_YEARS = 0.5;     // villages are updated twice a year
 
-// Village names: a first part and an ending, in the way Korean place names are often built
-// (willow + valley, new + site, two waters + ferry...). Each village gets one not yet in use.
-const NAME_A = ['버들', '느티', '새', '안', '윗', '아랫', '솔', '밤', '감', '돌', '배', '갈', '소', '샘',
-  '달', '해', '두물', '모래', '숲', '바람', '물', '복숭', '살구', '배나무', '구름', '여울', '너른', '옛'];
-const NAME_B = ['골', '터', '말', '마을', '실', '내', '들', '나루', '고개', '뜸', '바위', '여울'];
+// Village names come from the land around the village, the way Korean place names often do:
+// a first part for what is nearby (two waters meeting, willows on the bank, pines, the sea...)
+// and an ending for the lie of the land (ferry, rapids, valley, plain, hill...). The meanings are
+// shown in the village's story card.
+const ENDINGS = {
+  나루: '나루터 마을', 여울: '여울목 마을', 골: '골짜기 마을', 들: '들판 마을',
+  마루: '언덕 마을', 바위: '바위 마을', 터: '마을', 말: '마을', 실: '마을', 뜸: '마을',
+};
+const FIRSTS = {
+  두물: '두 물줄기가 만나는 곳의', 갯: '바닷가의', 늪: '늪 곁의', 못: '연못 곁의',
+  버들: '버드나무 우거진 물가의', 모래: '모래톱 쌓인 물가의', 솔: '소나무 숲 속의', 숲: '숲 속의',
+  너른: '너른 벌판의', 윗: '높은 곳의', 아랫: '낮은 곳의', 샘: '샘이 솟는 곳의', 돌: '돌 많은 곳의',
+  바람: '바람 센 언덕의', 안: '깊숙한 안쪽의', 새: '새로 생긴',
+};
 
 export class Villages {
   constructor(world) {
@@ -28,16 +37,94 @@ export class Villages {
     this.hit = new Set();           // villages flooded since the last tick
     this.k = world.k;
     this.names = new Set();
+    this.firstUsed = {};            // how often each first part has been used, to keep variety
   }
 
-  newName() {
-    const r = this.w.rand;
-    for (let t = 0; t < 60; t++) {
-      const n = NAME_A[Math.floor(r() * NAME_A.length)] + NAME_B[Math.floor(r() * NAME_B.length)];
-      if (n === '해골') continue; // "skull"
-      if (!this.names.has(n)) { this.names.add(n); return n; }
+  // Look at the land within a few cells and name the place for what stands out most.
+  // Returns { name, meaning }.
+  nameFor(x, y) {
+    const w = this.w, { N, H, QY, WY, T, D, F } = w, k = this.k;
+    const at = (xx, yy) => Math.min(N - 2, Math.max(1, Math.round(yy))) * N + Math.min(N - 2, Math.max(1, Math.round(xx)));
+    const i0 = at(x, y), h0 = H[i0], top = w.top;
+    // a window around the site
+    const R = Math.max(3, Math.round(5 * k));
+    let maxQ = 0, wet = 0, forest = 0, rock = 0, silt = 0, cells = 0, steepRiver = 0, springs = 0;
+    for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+      if (dx * dx + dy * dy > R * R) continue;
+      const i = at(x + dx, y + dy);
+      cells++;
+      if (QY[i] > maxQ) maxQ = QY[i];
+      if (WY[i] > 0.03) wet++;
+      forest += T[i];
+      if (D[i] < 0.03) rock++;
+      if (QY[i] > 0.02) {
+        silt += F[i];
+        const sl = Math.sqrt((H[i + 1] - H[i - 1]) ** 2 + (H[i + N] - H[i - N]) ** 2) * 0.5;
+        if (sl > 0.25 * k) steepRiver++;
+      }
     }
-    return '마을 ' + this.nextId;
+    for (const s of w.springs) if (Math.hypot(s.x - x, s.y - y) < R * 1.5) springs++;
+    forest /= cells; rock /= cells; wet /= cells;
+    // a ring further out: how many times do rivers cross it, and is the site lower or higher?
+    const ringR = Math.max(3, 4 * k), ringN = 40;
+    let crossings = 0, prev = false, first = false, ringH = 0, ringMin = Infinity, ringMax = -Infinity;
+    for (let t = 0; t <= ringN; t++) {
+      const a = (t / ringN) * Math.PI * 2;
+      const i = at(x + Math.cos(a) * ringR * 1.75, y + Math.sin(a) * ringR * 1.75);
+      const river = QY[at(x + Math.cos(a) * ringR, y + Math.sin(a) * ringR)] > 0.02;
+      if (t === 0) first = river; else if (river && !prev) crossings++;
+      prev = river;
+      if (t < ringN) { ringH += H[i]; ringMin = Math.min(ringMin, H[i]); ringMax = Math.max(ringMax, H[i]); }
+    }
+    if (first && prev && crossings > 0) crossings--; // a run that wraps around the start counts once
+    ringH /= ringN;
+    const edge = Math.min(x, y, N - 1 - x, N - 1 - y) / k;
+    const relief = top * 0.08;                      // about 120 m
+    const enclosed = (ringH - h0) / relief;         // >0: surrounded by higher ground
+    const flat = (ringMax - ringMin) < top * 0.03;
+    const high = h0 / top;
+
+    // endings, strongest first
+    const ends = [];
+    if (maxQ > 0.12) ends.push(['나루', Math.min(1, maxQ / 0.3) + 0.3]);
+    if (steepRiver > 1 && maxQ > 0.02) ends.push(['여울', 0.4 + steepRiver * 0.1]);
+    if (enclosed > 0.6) ends.push(['골', Math.min(1.2, enclosed * 0.6)]);
+    if (flat && high < 0.3) ends.push(['들', 0.7]);
+    if (enclosed < -0.5) ends.push(['마루', Math.min(1, -enclosed * 0.5)]);
+    if (rock > 0.25) ends.push(['바위', rock]);
+    ends.sort((a, b) => b[1] - a[1]);
+    const fallbacks = ['터', '말', '실', '뜸'];
+    // first parts, strongest first
+    const firsts = [];
+    if (crossings >= 3) firsts.push(['두물', 1.5]);
+    if (edge < 10) firsts.push(['갯', 1.0 - edge / 12]);
+    if (wet > 0.15) firsts.push([flat ? '늪' : '못', 0.6 + wet]);
+    if (springs) firsts.push(['샘', 1.2]);
+    if (silt > 1.5) firsts.push([silt > 4 ? '모래' : '버들', 0.5 + Math.min(0.5, silt / 10)]);
+    if (forest > 0.55) firsts.push([high > 0.3 ? '솔' : '숲', forest]);
+    if (rock > 0.35) firsts.push(['돌', rock]);
+    if (flat && high < 0.25) firsts.push(['너른', 0.35]);
+    if (high > 0.45) firsts.push(['바람', 0.4]);
+    if (high > 0.3) firsts.push(['윗', 0.3]);
+    if (high < 0.12) firsts.push(['아랫', 0.25]);
+    if (enclosed > 1.2) firsts.push(['안', 0.35]);
+    // a first part loses a little appeal each time it is used, so a plain is not all 너른-
+    for (const f of firsts) f[1] -= 0.15 * (this.firstUsed[f[0]] || 0);
+    firsts.sort((a, b) => b[1] - a[1]);
+    // the strongest pair not yet used; then weaker ones; at last "new" + a common ending
+    const endList = [...ends.map((e) => e[0]), ...fallbacks];
+    const firstList = [...firsts.map((f) => f[0]), '새'];
+    for (const f of firstList) for (const e of endList) {
+      if (f === e) continue;
+      const name = f + e;
+      if (name === '해골' || this.names.has(name)) continue;
+      this.names.add(name);
+      this.firstUsed[f] = (this.firstUsed[f] || 0) + 1;
+      const meaning = f === '너른' && e === '들' ? '너른 벌판의 들판 마을'.replace('너른 벌판의 들판', '넓디넓은 들판') : `${FIRSTS[f]} ${ENDINGS[e]}`;
+      return { name, meaning };
+    }
+    const name = '새' + fallbacks[this.nextId % 4] + ' ' + this.nextId;
+    return { name, meaning: '새로 생긴 마을' };
   }
 
   // a village's own story, newest last; the first entry (its founding) is always kept
@@ -162,8 +249,9 @@ export class Villages {
       // first settlers come to different valleys, far apart
       const i = this.best(-1, -1, 0, 0, this.w.N * 0.45);
       if (i < 0) break;
+      const nm = this.nameFor(i % N, (i / N) | 0);
       const v = { id: this.nextId++, x: i % N, y: (i / N) | 0, pop: 12, cap: 0, founded: years, floods: 0, ruinSince: 0,
-        name: this.newName(), peak: 12, history: [] };
+        name: nm.name, meaning: nm.meaning, peak: 12, history: [] };
       this.note(v, 'found');
       this.list.push(v);
       this.events.push({ year: Math.floor(years) + 1, kind: 'found', id: v.id });
@@ -250,8 +338,9 @@ export class Villages {
       if (i < 0) continue;
       const settlers = Math.min(10, v.pop * 0.3);
       v.pop -= settlers;
+      const nm = this.nameFor(i % N, (i / N) | 0);
       const c = { id: this.nextId++, x: i % N, y: (i / N) | 0, pop: settlers, cap: 0, founded: years, floods: 0, ruinSince: 0, from: v.id,
-        name: this.newName(), peak: settlers, history: [] };
+        name: nm.name, meaning: nm.meaning, peak: settlers, history: [] };
       this.note(c, 'found', { from: v.name, far });
       this.note(v, 'child', { name: c.name, far });
       born.push(c);

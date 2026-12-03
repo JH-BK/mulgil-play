@@ -149,7 +149,7 @@ function storyOf(id) {
   const v = world.villages.list.find((u) => u.id === id);
   if (!v) return { id, gone: true };
   return {
-    id, name: v.name, x: v.x, y: v.y, founded: Math.floor(v.founded) + 1, pop: Math.round(v.pop),
+    id, name: v.name, meaning: v.meaning, x: v.x, y: v.y, founded: Math.floor(v.founded) + 1, pop: Math.round(v.pop),
     peak: Math.round(v.peak), cap: Math.round(v.cap), wood: v.wood ?? 1, water: v.water || 'river',
     floods: v.floods, ruin: v.ruinSince ? Math.floor(v.ruinSince) + 1 : 0, history: v.history,
   };
