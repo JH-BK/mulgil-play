@@ -54,17 +54,18 @@ function fineMesh() {
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   return g;
 }
-function gridTexture() {
-  const t = new THREE.DataTexture(new Float32Array(N * N), N, N, THREE.RedFormat, THREE.FloatType);
+function gridTexture(size = N) {
+  const t = new THREE.DataTexture(new Float32Array(size * size), size, size, THREE.RedFormat, THREE.FloatType);
   t.minFilter = t.magFilter = THREE.NearestFilter;
   t.needsUpdate = true;
   return t;
 }
-const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture() };
+const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture(),
+  line: gridTexture() }; // running water: the middle cells of channels (see prepare in worker.js)
 function setGrid(t, data) { t.image.data.set(data); t.needsUpdate = true; }
 const gridUniforms = {
   tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works }, tTrace: { value: tex.trace },
-  tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd },
+  tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd }, tLine: { value: tex.line },
   uN: { value: N }, uC: { value: C }, uTop: { value: TOP }, uDetail: { value: 0.35 * N / 192 },
 };
 const NOISE = `
@@ -74,13 +75,30 @@ const NOISE = `
     return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
   }`;
 const GRID = NOISE + `
-  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tTrace, tDep, tVis, tSpd;
+  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tTrace, tDep, tVis, tSpd, tLine;
   uniform float uN, uC, uTop, uDetail;
   float fetchG(sampler2D t, ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(int(uN) - 1)), 0).r; }
   float lin(sampler2D t, vec2 g) {
     vec2 b = floor(g), f = g - b; ivec2 i = ivec2(b);
     return mix(mix(fetchG(t, i), fetchG(t, i + ivec2(1, 0)), f.x), mix(fetchG(t, i + ivec2(0, 1)), fetchG(t, i + ivec2(1, 1)), f.x), f.y);
   }
+  // running water: the middle cells of channels, read with a cubic B-spline (16 cells), so a
+  // line of cells, even a diagonal or stepped one, reads as one smooth, gently curving stream
+  vec4 bsW(float t) { float t2 = t * t, t3 = t2 * t, s = 1.0 - t;
+    return vec4(s * s * s, 3.0 * t3 - 6.0 * t2 + 4.0, -3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0, t3) / 6.0; }
+  float linL(vec2 g) {
+    vec2 b = floor(g), f = g - b; ivec2 i = ivec2(b);
+    vec4 wx = bsW(f.x), wy = bsW(f.y);
+    float s = 0.0;
+    for (int y = 0; y < 4; y++) {
+      vec4 row = vec4(fetchG(tLine, i + ivec2(-1, y - 1)), fetchG(tLine, i + ivec2(0, y - 1)),
+                      fetchG(tLine, i + ivec2(1, y - 1)), fetchG(tLine, i + ivec2(2, y - 1)));
+      s += dot(row, wx) * wy[y];
+    }
+    return s;
+  }
+  // how much water to draw here: standing water and floods, or a river line
+  float waterAt(vec2 g) { return max(lin(tVis, g), linL(g)); }
   vec4 crW(float t) { float t2 = t * t, t3 = t2 * t;
     return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2); }
   vec4 crD(float t) { float t2 = t * t;
@@ -106,7 +124,7 @@ const GRID = NOISE + `
     float slope = length(c.yz);
     float rocky = max(smoothstep(0.4, 1.1, slope), smoothstep(0.55, 0.9, c.x / uTop));
     rocky = max(rocky, 1.0 - smoothstep(0.012, 0.04, soil));
-    float amp = uDetail * rocky * (1.0 - smoothstep(0.0, 0.08, lin(tVis, g)));
+    float amp = uDetail * rocky * (1.0 - smoothstep(0.0, 0.08, waterAt(g)));
     float e = 0.15;
     float n0 = crag(g), nx = crag(g + vec2(e, 0.0)), nz = crag(g + vec2(0.0, e));
     return vec4(c.x + amp * n0, c.y + amp * (nx - n0) / e, c.z + amp * (nz - n0) / e, rocky);
@@ -124,7 +142,7 @@ const TERRAIN_VS = GRID + `
     vTrace = lin(tTrace, g);
     vWorks = lin(tWorks, g);
     vField = lin(tField, g);
-    vWet = lin(tVis, g);
+    vWet = waterAt(g);
     float soil, fert;
     vec4 h = groundAt(g, soil, fert);
     vec3 p = vec3(position.x, h.x, position.z);
@@ -146,7 +164,7 @@ const WATER_VS = GRID + `
     float lx = lin(tH, g + vec2(e, 0.0)) + lin(tDep, g + vec2(e, 0.0));
     float lz = lin(tH, g + vec2(0.0, e)) + lin(tDep, g + vec2(0.0, e));
     vec3 p = vec3(position.x, l0, position.z);
-    vW = lin(tVis, g); vS = lin(tSpd, g); vPos = p;
+    vW = waterAt(g); vS = lin(tSpd, g); vPos = p;
     vN = normalize(vec3(-(lx - l0) / e, 1.0, -(lz - l0) / e));
     vec4 wp = modelMatrix * vec4(p, 1.0);
     vView = normalize(cameraPosition - wp.xyz);
@@ -254,7 +272,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       // a crisp, ragged forest edge: a narrow cut-off shifted by fine noise, anti-aliased to a pixel
       float edgeN = vnoise(q * 1.7) * 0.6 + vnoise(q * 4.3) * 0.4;
       // no forest under water that is drawn (a flood, a new lake): the trees stop at the shore
-      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.03, 0.08, vWet) * 1.5;
+      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.055, 0.075, vWet) * 1.5;
       float fw = max(fwidth(fv), 0.01);
       float inWoods = smoothstep(0.5 - fw, 0.5 + fw, fv);
       // single tree crowns up close: round crowns on a jittered grid, lit on the sun side,
@@ -308,7 +326,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       col = mix(col, vec3(0.70, 0.72, 0.50), lev * 0.75);
       col = mix(col, vec3(0.62, 0.61, 0.58), dam * 0.9);
       // ground along the water is damp: darker and a little greener, so the shore blends in
-      col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.02, 0.2, vWet));
+      col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.05, 0.15, vWet));
       float d = max(dot(n, uLight), 0.0);
       vec3 lit = col * (0.46 + 0.72 * d) + vec3(0.03, 0.05, 0.08) * n.y;
       lit *= 0.95 + nz * 0.1;
@@ -774,7 +792,7 @@ function useTerrain(t) {
 
 function useSnapshot(m) {
   const b = m.b;
-  setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd); setGrid(tex.trace, b.trace);
+  setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd); setGrid(tex.trace, b.trace); setGrid(tex.line, b.line);
   if (m.terrain) useTerrain(m.terrain);
   drawClouds(m.clouds);
   drawVillages(m.villages);
@@ -799,12 +817,12 @@ function useSnapshot(m) {
   naturalTerrainMat.uniforms.uSnow.value = 0.72 + 0.1 * m.warm;
   const spell = T.climate(m.wet, m.warm);
   ui.clock.textContent = m.alive ? T.clockVillages(m.year, spell, m.alive, m.people) : T.clock(m.year, spell);
-  waterSeen = b.vis.slice();
+  waterSeen = b.wet.slice();
   const key = m.springs.join(';') + '|' + m.stones.join(';');
   if (key !== springsKey || m.terrain) { springsKey = key; rebuildSprings(m.springs, m.stones); }
   showTouches(m.touches);
   // hand the buffers back so the worker can reuse them, and ask for the next picture
-  worker.postMessage({ type: 'want', b }, [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer]);
+  worker.postMessage({ type: 'want', b }, [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer, b.wet.buffer, b.line.buffer]);
 }
 
 worker.onmessage = (e) => {

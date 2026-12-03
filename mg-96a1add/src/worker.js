@@ -27,23 +27,40 @@ let perf = null;      // ?perf: step and snapshot timings in the console
 function buffers() {
   return pool.pop() || {
     dep: new Float32Array(N * N), vis: new Float32Array(N * N), spd: new Float32Array(N * N), trace: new Float32Array(N * N),
+    wet: new Float32Array(N * N), line: new Float32Array(N * N),
   };
 }
 
 // How much water to show in each cell.
 // 1. It comes from the water itself, averaged so the picture shows what a person would notice at
-//    this speed (a year every few seconds): depth over about two weeks, flow (depth x speed) over
-//    about two months. A storm then swells a river for a moment and the seasons rise and fall,
-//    instead of every passing cloud flashing water on and off.
-// 2. That field is blurred a little (two passes of a 1-2-1 filter) and the sharper of the two is
-//    kept. The blur rounds the edges and fills the one-cell gaps a river leaves when it runs
-//    diagonally across the grid; the drawn edge then follows a smooth curve, not grid steps.
-// 3. A cell that is drawn but holds little water of its own takes the water level of its wettest
+//    this speed (a year every few seconds): depth over about five weeks, flow (depth x speed) and
+//    its direction over about a year. A storm then swells a river for a moment instead of every
+//    passing cloud flashing water on and off. Depth and flow are judged in reference-grid units
+//    (depth / k, flow / k^2), so the picture looks the same on any grid.
+// 2. Standing water (lakes, ponds, the sea) and floods over usually dry ground are drawn as far
+//    as they reach. That field is blurred a little (two passes of a 1-2-1 filter) and the larger
+//    of the two kept, which rounds the shores.
+// 3. Running water is drawn as a line along the middle of its channel, as wide as the flow calls
+//    for: about 8 m for a brook and up to about 40 m for the biggest river. That keeps rivers in
+//    the same proportion to the houses and trees (all drawn two to three times life size); before,
+//    every stream was drawn over all the cells it wet, two to five cells (50-150 m) wide.
+//    The middle of a channel is the cell with more flow than both its neighbours across the flow;
+//    the neighbour ahead with the most flow is marked too, so the line has no holes. These cells
+//    go to the screen on their own (b.line), and the shader reads them with a smooth cubic
+//    B-spline instead of straight-line interpolation: a river running diagonally across the grid
+//    is then a continuous, gently curving line, not a staircase of cells or a row of beads. Each
+//    cell's value is set so the drawn edge falls at the wanted half width. b.wet also marks these
+//    cells (for keeping houses and roads off the water).
+// 4. A cell that is drawn but holds little water of its own takes the water level of its wettest
 //    neighbour. Where the bank is higher than that level, the ground hides the water, so the
 //    shoreline follows the shape of the land.
 const TAU = 30;           // flow averaged over about a year (1 year = 30 s): rivers hold their course
 const TAU_W = 3;          // depth averaged over about five weeks: floods still show, a passing cloud does not
-let slowQ = null, slowW = null, lastTime = 0;
+const REF_CELL = 1500 / 42; // metres in a cell of the reference grid (the highest peak is ~1,500 m)
+// the cubic B-spline weight at distance d (in cells): the drawn profile across a line of cells
+const bspline = (d) => (d < 1 ? 2 / 3 - d * d + 0.5 * d * d * d : d < 2 ? (2 - d) ** 3 / 6 : 0);
+const EDGE = 0.07;        // the drawn shore: where the smoothly interpolated value crosses this
+let slowQ = null, slowW = null, slowFx = null, slowFy = null, line = null, lastTime = 0;
 // Where rivers have run: 1 under a river now, fading over about 40 years once it has moved on,
 // so an old course stays faintly visible after a river shifts.
 const TAU_TRACE = 40 * YEAR;
@@ -51,15 +68,14 @@ let trace = null;
 let m = null, tmp = null, blur = null;
 
 function prepare(b) {
-  const { H, W, U, V } = world;
+  const { H, W, U, V, WY, sea } = world;
   const n = N * N;
   if (!slowQ || slowQ.length !== n) {
     slowQ = new Float32Array(n); m = new Float32Array(n); tmp = new Float32Array(n); blur = new Float32Array(n);
+    slowFx = new Float32Array(n); slowFy = new Float32Array(n); line = new Float32Array(n);
     slowW = Float32Array.from(W);
     lastTime = world.time;
   }
-  // Water depth and flow are judged in reference-grid units (depth / k, flow / k^2), so the
-  // picture looks the same on any grid; dep is handed back in this grid's cells.
   const k = world.k, ik = 1 / k, ik2 = ik * ik;
   const el = Math.max(0, world.time - lastTime);
   if (!trace || trace.length !== n) trace = new Float32Array(n);
@@ -71,18 +87,47 @@ function prepare(b) {
     const sp = w > 0 ? Math.sqrt((U[i]) ** 2 + (V[i]) ** 2) : 0;
     b.spd[i] = sp * ik;
     const q = slowQ[i] += (w * sp * ik2 - slowQ[i]) * a;
-    const tr = q > 0.03 && !world.sea[i] ? 1 : trace[i] * fade;
+    const wk = w > 0 ? w * ik2 : 0;
+    slowFx[i] += (wk * U[i] - slowFx[i]) * a;
+    slowFy[i] += (wk * V[i] - slowFy[i]) * a;
+    const tr = q > 0.03 && !sea[i] ? 1 : trace[i] * fade;
     trace[i] = tr; b.trace[i] = tr;
-    // Thresholds from the measured spread (seed 7): the top ~5% of cells by flow carry a stream,
-    // flow 0.02 and up (about the stream density of real hill country at this scale; the top 10%
-    // drew every hillside gully as a straight blue streak); standing water counts from 0.03 deep
-    // (a metre or more).
+    // standing water a metre or more deep (slower than about a cell a second), or a flood of half
+    // a metre over ground that is usually dry: drawn to its full extent
     const wn = w * ik;
-    const deep = wn > 0.03 ? Math.min(0.8, 0.1 + wn * 4) : 0;
-    const flow = q > 0.02 ? Math.min(0.8, 0.08 + q * 1.5) : 0;
-    m[i] = deep > flow ? deep : flow;
+    const still = wn > 0.03 && sp * ik < 1;
+    const flood = wn > 0.015 && WY[i] < 0.005;
+    m[i] = still || flood ? Math.min(0.8, 0.1 + wn * 4) : 0;
+    line[i] = 0;
   }
-  // separable 1-2-1 blur, twice (about a 5x5 soft kernel)
+  // running water: a line down the middle of each channel
+  const r = Math.SQRT1_2;
+  for (let y = 1; y < N - 1; y++) {
+    for (let x = 1; x < N - 1; x++) {
+      const i = y * N + x, q = slowQ[i];
+      if (q <= 0.02 || sea[i]) continue;
+      const fx = slowFx[i], fy = slowFy[i], fl = Math.sqrt(fx * fx + fy * fy);
+      if (fl < 1e-9) continue;
+      const dx = fx / fl, dy = fy / fl;
+      const px = Math.round(-dy), py = Math.round(dx); // across the flow, as a step to a neighbour
+      if (!(q > slowQ[i + py * N + px] && q >= slowQ[i - py * N - px])) continue;
+      const width = Math.max(8, 32 * Math.sqrt(q));  // metres
+      const hw = Math.min(0.85, 0.5 * width * k / REF_CELL);
+      const v = EDGE / bspline(hw);                  // drawn EDGE crossing hw from the middle
+      if (v > line[i]) line[i] = v;
+      // the neighbour ahead with most flow continues the line where the next middle cell is off
+      // to the side
+      let best = -1, bq = -1;
+      for (const [ex, ey] of [[dx, dy], [(dx - dy) * r, (dx + dy) * r], [(dx + dy) * r, (dy - dx) * r]]) {
+        const ox = Math.round(ex), oy = Math.round(ey);
+        const j = i + oy * N + ox;
+        if ((ox || oy) && slowQ[j] > bq) { bq = slowQ[j]; best = j; }
+      }
+      if (best >= 0 && !sea[best] && v > line[best]) line[best] = v;
+    }
+  }
+  b.line.set(line);
+  // separable 1-2-1 blur of the standing water, twice (about a 5x5 soft kernel)
   for (let pass = 0; pass < 2; pass++) {
     const src = pass === 0 ? m : blur;
     for (let y = 0; y < N; y++) {
@@ -104,11 +149,15 @@ function prepare(b) {
   for (let y = 0; y < N; y++) {
     for (let x = 0; x < N; x++) {
       const i = y * N + x;
+      // standing water: smoothed over time (b.vis); with the running water it marks b.wet
       const bl = blur[i];
       const target = m[i] > bl ? m[i] : bl;
-      const v = vis[i] + (target - vis[i]) * 0.35;
-      vis[i] = v;
-      b.vis[i] = v;
+      const va = vis[i] + (target - vis[i]) * 0.35;
+      vis[i] = va;
+      b.vis[i] = va;
+      const v = va > line[i] ? va : line[i];
+      b.wet[i] = v;
+      const own = m[i] > line[i] ? m[i] : line[i];
       // dep: water surface relative to the ground; negative sinks a dry cell's water out of sight
       // just under the ground: on the fine mesh the drawn edge then comes from the smooth visibility
       // value, not from the water plane diving into the bank within a fraction of a cell
@@ -116,7 +165,7 @@ function prepare(b) {
       const w = slowW[i];
       // a cell with water of its own sits on its own water
       // the real water level: shallow water stays shallow instead of floating on the ground
-      if (m[i] > 0.05) { b.dep[i] = Math.max(w, 0.004 * k); continue; }
+      if (own > 0.05) { b.dep[i] = Math.max(w, 0.004 * k); continue; }
       // little water here: use the wettest neighbour's level, never far above this ground
       let lvl = -1e9;
       const wet = 0.01 * k;
@@ -148,7 +197,7 @@ async function loadCore() {
 
 function jsEngine(seed) {
   world = new World(N, seed);
-  vis = null; slowQ = null; slowW = null; trace = null;
+  vis = null; slowQ = null; slowW = null; slowFx = null; slowFy = null; line = null; trace = null;
   return {
     kind: 'js',
     year: () => world.year,
@@ -198,7 +247,8 @@ function wasmEngine(seed) {
     step: (dt) => M._mg_step(c, dt, 1),
     prepare: (b) => {
       M._mg_prepare(c);
-      b.dep.set(disp(0)); b.vis.set(disp(1)); b.spd.set(disp(2)); b.trace.set(disp(3));
+      b.dep.set(disp(0)); b.vis.set(disp(1)); b.spd.set(disp(2)); b.trace.set(disp(3)); b.wet.set(disp(4));
+      b.line.set(disp(5));
     },
     state: (sel) => JSON.parse(M.UTF8ToString(M._mg_state(c, sel || 0))),
     terrain: () => ({ H: grid(0).slice(), D: grid(1).slice(), F: grid(2).slice(), T: grid(3).slice(), works: grid(4).slice() }),
@@ -215,7 +265,7 @@ function snapshot() {
   eng.prepare(b);
   const msg = { type: 'snap', b, ...eng.state(selected) };
   if (!selected) msg.story = null;
-  const transfer = [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer];
+  const transfer = [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer, b.wet.buffer, b.line.buffer];
   // The ground changes slowly: send it about twice a second when it has changed.
   if (eng.dirty() && stepCount - lastTerrainSent > 40) {
     msg.terrain = eng.terrain();

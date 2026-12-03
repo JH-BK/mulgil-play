@@ -659,7 +659,7 @@ export class World {
       const soil = smooth(0.005, 0.03, D[i] / this.k);
       // very flat low ground (river plains) is a mix of meadow, marsh and woods
       const plain = 0.35 + 0.65 * smooth(0.05, 0.4, slope) + 0.65 * smooth(0.12, 0.3, t);
-      TK[i] = WY[i] > 0.02 || (this.sea && this.sea[i]) ? 0 : alt * steep * soil * Math.min(1, plain);
+      TK[i] = WY[i] > 0.05 || (this.sea && this.sea[i]) ? 0 : alt * steep * soil * Math.min(1, plain);
     }
   }
 
@@ -673,7 +673,7 @@ export class World {
       const i = y * N + x, v = T[i], k = TK[i];
       // where forest cannot grow it thins over a few years; under standing water trees drown in
       // about a year, so no forest stands on in a lake or a river bed
-      if (v > k) { T[i] = v - (v - k) * Math.min(1, (this.WY[i] > 0.02 ? 1.5 : 0.3) * years); continue; }
+      if (v > k) { T[i] = v - (v - k) * Math.min(1, (this.WY[i] > 0.05 ? 1.5 : 0.3) * years); continue; }
       const nb = (T[i - 1] + T[i + 1] + T[i - N] + T[i + N]) * 0.25;
       const seed = Math.max(v, 0.01 + 0.3 * nb);
       T[i] = Math.min(k, v + g * seed * (1 - v / Math.max(k, 1e-3)));
