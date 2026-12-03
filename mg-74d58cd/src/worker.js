@@ -121,6 +121,8 @@ function snapshot() {
     year: world.year, season: world.seasonName, phase: world.seasonPhase,
     clouds: world.clouds.map((c) => [c.x, c.y, c.r, c.power]),
     springs: world.springs.map((s) => [s.x, s.y]),
+    stones: world.stones.map((s) => [s.x, s.y]),
+    touches: world.touches,
     villages: world.villages.list.map((v) => [v.id, v.x, v.y, Math.round(v.pop), v.ruinSince ? 1 : 0]),
     people: world.villages.people,
     alive: world.villages.alive,
@@ -213,10 +215,16 @@ onmessage = (e) => {
     fast = m.on;
     wallStart = now - (simClock / (RATE * (fast ? 3 : 1))) * 1000;
   }
-  else if (m.type === 'spring') {
+  else if (m.type === 'touch') {
+    // tapping an existing spring takes it away, free; everything else costs one touch
     const near = world.springs.findIndex((s) => Math.sqrt((s.x - m.x) ** 2 + (s.y - m.y) ** 2) < 4 * world.k);
-    if (near >= 0) world.springs.splice(near, 1);
-    else if (world.springs.length < 12) world.addSpring(m.x, m.y);
+    if (m.tool === 'spring' && near >= 0) { world.springs.splice(near, 1); return; }
+    if (m.tool === 'spring' && world.springs.length >= 12) return;
+    if (!world.spendTouch()) { postMessage({ type: 'nope' }); return; }
+    if (m.tool === 'stone') world.placeStone(m.x, m.y);
+    else if (m.tool === 'rain') world.callRain(m.x, m.y);
+    else world.addSpring(m.x, m.y);
+    lastTerrainSent = -1e9; // show a new stone at once
   }
   else if (m.type === 'demo') {
     for (const s of world.pickHighSpots(m.count)) world.addSpring(s.x, s.y);

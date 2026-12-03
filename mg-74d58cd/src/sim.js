@@ -216,6 +216,8 @@ function carve(H, N, rand, drops) {
 // One year of the climate cycle, in simulated seconds.
 export const YEAR = 30;
 const SEASONS = ['봄', '여름', '가을', '겨울'];
+export const TOUCH_MAX = 3;      // light touches the player can hold
+export const TOUCH_YEARS = 10;   // years for one touch to come back
 
 export class World {
   constructor(N, seed) {
@@ -241,6 +243,8 @@ export class World {
     this.FY = new Float32Array(n);  // share of time under deep water, over about five years
     this.YEAR = YEAR;
     this.springs = [];
+    this.stones = [];               // { x, y, year } boulders the player has placed
+    this.touches = TOUCH_MAX;       // light touches left; one comes back every TOUCH_YEARS
     this.clouds = [];
     this.erosion = true;
     this.terrainDirty = false;
@@ -302,6 +306,37 @@ export class World {
 
   addSpring(x, y) { this.springs.push({ x, y }); }
 
+  // ---- light touches: small acts whose effect the landscape grows over years ----
+  // Each costs one touch; touches come back one every TOUCH_YEARS, up to TOUCH_MAX.
+  spendTouch() {
+    if (this.touches < 1) return false;
+    this.touches -= 1;
+    return true;
+  }
+
+  // A boulder about 4 m high (0.12 cells at the reference scale) over a few metres around.
+  // In a stream bed a few metres deep it is enough to turn the flow; over the years the water
+  // may cut a new way around it, and the river can settle into a different course.
+  placeStone(x, y) {
+    const { N, H } = this;
+    const top = 0.12 * this.k, R = 1.6 * this.k, r = Math.ceil(R);
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx < 1 || yy < 1 || xx > N - 2 || yy > N - 2) continue;
+      const d = Math.sqrt(dx * dx + dy * dy) / R;
+      if (d >= 1) continue;
+      H[yy * N + xx] += top * 0.5 * (1 + Math.cos(Math.PI * d)); // rock: the soil depth stays
+    }
+    this.stones.push({ x, y, year: this.year });
+    this.terrainDirty = true;
+  }
+
+  // A slow, heavy rain cloud right over a spot (about 25 cm of rain where it passes), drifting off
+  // with the wind like any other.
+  callRain(x, y) {
+    this.clouds.push({ x, y, r: 14 * this.k, power: 4, speed: 3 * this.k, drift: 0 });
+  }
+
   // Clouds blow in from upwind, drift across and rain more over high ground.
   climate(dt) {
     const { N, H, W, wind } = this;
@@ -349,6 +384,7 @@ export class World {
   step(dt) {
     const { N, H, W, fL, fR, fT, fB, U, V } = this;
     this.time += dt;
+    if (this.touches < TOUCH_MAX) this.touches = Math.min(TOUCH_MAX, this.touches + dt / (YEAR * TOUCH_YEARS));
     this.steps++;
     // 1. Sources: clouds and springs.
     this.climate(dt);

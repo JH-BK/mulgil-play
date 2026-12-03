@@ -445,8 +445,9 @@ function useSnapshot(m) {
   const winter = 0.5 + 0.5 * Math.cos(2 * Math.PI * (m.phase - 0.875));
   naturalTerrainMat.uniforms.uSnow.value = 0.8 - 0.2 * winter;
   ui.clock.textContent = m.alive ? `${m.year}년 · ${m.season} · 마을 ${m.alive}곳 ${m.people}명` : `${m.year}년 · ${m.season}`;
-  const key = m.springs.join(';');
-  if (key !== springsKey) { springsKey = key; rebuildSprings(m.springs); }
+  const key = m.springs.join(';') + '|' + m.stones.join(';');
+  if (key !== springsKey || m.terrain) { springsKey = key; rebuildSprings(m.springs, m.stones); }
+  showTouches(m.touches);
   // hand the buffers back so the worker can reuse them, and ask for the next picture
   worker.postMessage({ type: 'want', b }, [b.dep.buffer, b.vis.buffer, b.spd.buffer]);
 }
@@ -461,6 +462,7 @@ worker.onmessage = (e) => {
     history.replaceState(null, '', u);
   } else if (m.type === 'terrain') useTerrain(m.terrain);
   else if (m.type === 'perf') console.log(m.text);
+  else if (m.type === 'nope') nope();
   else if (m.type === 'progress') ui.clock.textContent = `${m.year}년까지 계산 중`;
   else if (m.type === 'snap') {
     if (pending) worker.postMessage({ type: 'want', b: pending.b }); // drop an undrawn picture
@@ -468,14 +470,30 @@ worker.onmessage = (e) => {
   }
 };
 
-function rebuildSprings(list) {
+const stoneGeo = new THREE.DodecahedronGeometry(1, 0);
+const stoneMat = new THREE.MeshLambertMaterial({ color: 0x8d877e, flatShading: true });
+scene.add(new THREE.HemisphereLight(0xeef6ff, 0x55604a, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.copy(LIGHT);
+scene.add(sun);
+function rebuildSprings(list, stones = []) {
   springGroup.clear();
   const c = (N - 1) / 2;
+  // a boulder marker: the stone itself is only a few metres, too small to see at map scale
+  for (const [x, y] of stones) {
+    const m = new THREE.Mesh(stoneGeo, stoneMat);
+    const r = 2.2 * N / 192;
+    m.scale.set(r * 1.2, r * 0.8, r);
+    m.rotation.set(hash(x, y) * 3, hash(y, x) * 3, 0);
+    m.position.set(x - c, groundH[y * N + x] + r * 0.5, y - c);
+    springGroup.add(m);
+  }
   for (const [x, y] of list) {
     const h = groundH[y * N + x];
     const dot = new THREE.Mesh(new THREE.SphereGeometry(1.6, 16, 12), springMat);
     dot.position.set(x - c, h + 1.4, y - c);
     const ring = new THREE.Mesh(new THREE.RingGeometry(2.4, 3.1, 32), ringMat.clone());
+    ring.userData.pulse = true;
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(x - c, h + 0.3, y - c);
     springGroup.add(dot, ring);
@@ -487,9 +505,23 @@ const ui = {
   fast: document.getElementById('fast'),
   regen: document.getElementById('regen'),
   clock: document.getElementById('clock'),
+  touches: document.getElementById('touches'),
   look: document.getElementById('look'),
   hint: document.getElementById('hint'),
 };
+// ---- light touches: pick a tool, then tap the ground ----
+let tool = 'stone';
+const toolButtons = [...document.querySelectorAll('#tools button')];
+for (const b of toolButtons) b.onclick = () => {
+  tool = b.dataset.tool;
+  toolButtons.forEach((o) => o.classList.toggle('on', o === b));
+};
+function showTouches(t) {
+  const full = Math.floor(t + 1e-6);
+  ui.touches.textContent = '●'.repeat(full) + '○'.repeat(Math.max(0, 3 - full));
+}
+function nope() { ui.touches.classList.remove('nope'); void ui.touches.offsetWidth; ui.touches.classList.add('nope'); }
+
 // ---- look: natural (default) or the original simulation style ----
 const looks = {
   natural: { terrain: naturalTerrainMat, water: naturalWaterMat, bg: null, slab: 0x7a6a55, day: 1,
@@ -582,7 +614,7 @@ function tapAt(cx, cy) {
   if (!hit) return;
   const x = Math.round(hit.x + C), y = Math.round(hit.z + C);
   if (x < 2 || y < 2 || x > N - 3 || y > N - 3) return;
-  worker.postMessage({ type: 'spring', x, y });
+  worker.postMessage({ type: 'touch', tool, x, y });
   ui.hint.classList.add('gone');
 }
 
@@ -640,8 +672,8 @@ renderer.setAnimationLoop((now) => {
   naturalWaterMat.uniforms.uTime.value = now / 1000;
   lightMat.uniforms.uTime.value = now / 1000;
   const pulse = 1 + 0.35 * Math.sin(now / 300);
-  springGroup.children.forEach((m, i) => {
-    if (i % 2) { m.scale.setScalar(pulse); m.material.opacity = 1.3 - pulse * 0.7; }
+  springGroup.children.forEach((m) => {
+    if (m.userData.pulse) { m.scale.setScalar(pulse); m.material.opacity = 1.3 - pulse * 0.7; }
   });
   controls.update();
   // haze starts a little behind the middle of the map and thickens toward the far edge,

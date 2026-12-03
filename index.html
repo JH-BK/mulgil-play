@@ -24,6 +24,19 @@
     -webkit-tap-highlight-color: transparent; }
   #bar button.on { background: rgba(60, 140, 230, 0.35); border-color: #7cc4ff; color: #eaf6ff; }
   #bar button:active { transform: scale(0.96); }
+  #tools { position: fixed; left: 0; right: 0; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px);
+    display: flex; gap: 6px; justify-content: center; align-items: center; padding: 0 12px; }
+  #tools button { width: 46px; height: 46px; border-radius: 50%; border: 1px solid #2c4f86;
+    background: rgba(8, 20, 46, 0.7); color: #9cc0ee; font: inherit; font-size: 15px; cursor: pointer;
+    -webkit-tap-highlight-color: transparent; }
+  #tools button.on { background: rgba(60, 140, 230, 0.4); border-color: #7cc4ff; color: #eaf6ff; }
+  #touches { min-width: 58px; font-size: 15px; letter-spacing: 0.15em; color: #9cc0ee; text-align: right; margin-right: 6px; }
+  #touches.nope { animation: nope 0.4s; }
+  @keyframes nope { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+  body[data-look="natural"] #tools button { background: rgba(255, 255, 255, 0.72); border-color: #a9c0ab; color: #2d4a38; }
+  body[data-look="natural"] #tools button.on { background: rgba(140, 185, 130, 0.5); border-color: #6f9a6c; color: #1d3326; }
+  body[data-look="natural"] #touches { color: #2d4a38; }
+  body.clean #tools { display: none; }
   /* natural look: light sky behind a transparent canvas, dark text */
   body[data-look="natural"] { background: linear-gradient(#b8d3e3 0%, #dce9ef 55%, #eef0ea 100%); color: #26402f; }
   body[data-look="natural"] #title { color: #1f3a2a; }
@@ -34,19 +47,25 @@
   body.clean #title, body.clean #hint, body.clean #bar, body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-3fd667f/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-3fd667f/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-74d58cd/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-74d58cd/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
 <div id="stage"></div>
 <div id="title">이름 미정</div>
 <div id="clock"></div>
-<div id="hint">땅을 톡 누르면 샘이 생겨요 · 샘을 다시 누르면 사라져요 · 끌어서 돌리기</div>
+<div id="hint">도구를 고르고 땅을 톡 · 손길은 10년에 하나씩 차올라요 · 끌어서 돌리기</div>
+<div id="tools">
+  <span id="touches" title="손길: 10년에 하나씩 차올라요"></span>
+  <button data-tool="stone" class="on">돌</button>
+  <button data-tool="rain">비</button>
+  <button data-tool="spring">샘</button>
+</div>
 <div id="bar">
   <button id="look">시뮬레이션</button>
   <button id="fast">빠르게</button>
   <button id="regen">새 지형</button>
 </div>
-<script type="module" src="./mg-3fd667f/src/main.js"></script>
+<script type="module" src="./mg-74d58cd/src/main.js"></script>
 </body>
 </html>
