@@ -139,7 +139,7 @@ function snapshot() {
 }
 
 function terrain() {
-  return { H: world.H.slice(), D: world.D.slice(), F: world.F.slice() };
+  return { H: world.H.slice(), D: world.D.slice(), F: world.F.slice(), T: world.T.slice() };
 }
 
 function loop() {
@@ -223,6 +223,7 @@ onmessage = (e) => {
     if (!world.spendTouch()) { postMessage({ type: 'nope' }); return; }
     if (m.tool === 'stone') world.placeStone(m.x, m.y);
     else if (m.tool === 'rain') world.callRain(m.x, m.y);
+    else if (m.tool === 'tree') world.plantTrees(m.x, m.y);
     else world.addSpring(m.x, m.y);
     lastTerrainSent = -1e9; // show a new stone at once
   }

@@ -229,6 +229,8 @@ export class World {
     this.k = N / REF_N;             // map size relative to the reference grid
     this.D = new Float32Array(n);   // soil thickness on top of the bedrock
     this.F = new Float32Array(n);   // fresh silt left by floods (fertile ground, fades over years)
+    this.T = new Float32Array(n);   // forest (trees) cover, 0 (open ground) to 1 (closed forest)
+    this.TK = new Float32Array(n);  // how much forest each cell could hold (scratch)
     this.W = new Float32Array(n);   // water depth
     this.GW = new Float32Array(n);  // water soaked into the soil (groundwater; wells will draw on it)
     this.S = new Float32Array(n);   // sediment carried by the water
@@ -262,6 +264,9 @@ export class World {
       const s = Math.sqrt((H[i + 1] - H[i - 1]) ** 2 + (H[i + N] - H[i - N]) ** 2) * 0.5;
       this.D[i] = Math.max(0.02, Math.min(0.25, 0.27 - s * 0.4));
     }
+    // Before anyone arrives the land is forest wherever forest can grow.
+    this.forestRoom();
+    this.T.set(this.TK);
     // Tuning.
     this.friction = 0.6;      // per second, fraction of pipe flux lost (keeps rivers from speeding up forever)
     this.shallowDrag = 0;     // extra friction for thin water (per second, divided by depth + 0.05)
@@ -371,8 +376,9 @@ export class World {
         const rain = amt * (1 - d2 / r2) * (0.7 + 0.6 * H[i] / this.top); // mountains get up to ~2x
         // Most rain soaks in. The wetter the ground already is, the more runs off over the surface
         // (saturation-excess runoff); bare rock sheds most of it.
+        // Forest soil takes in more of it (roots, leaf litter), so cleared hillsides flood more.
         const full = Math.min(1, GW[i] / (0.2 + 3.5 * D[i]));
-        const run = Math.min(1, 0.15 + 0.85 * full * full + (D[i] < 0.03 ? 0.5 : 0));
+        const run = Math.min(1, (0.15 + 0.85 * full * full + (D[i] < 0.03 ? 0.5 : 0)) * (1 - 0.35 * this.T[i]));
         W[i] += rain * run;
         GW[i] += rain * (1 - run);
       }
@@ -469,6 +475,7 @@ export class World {
       // The ground height stays the same; only the boundary between rock and soil moves down.
       const D = this.D;
       if (slow) for (let i = 0; i < D.length; i++) D[i] += 10 * years * this.weathering * Math.exp(-D[i] / 0.1);
+      if (slow) this.forest(10 * years);
       // Groundwater as a slow bucket: plants draw some up and breathe it out (evapotranspiration),
       // and some seeps back out to the surface at a steady rate (baseflow), about 60% of the store
       // a year. Seeped water runs downhill like rain and is what keeps rivers going in dry months.
@@ -504,7 +511,8 @@ export class World {
         const depthFactor = Math.min(1, w / 2);
         const cap = Kc * Math.max(sin, 0.03) * Math.sqrt((U[i]) ** 2 + (V[i]) ** 2) * depthFactor;
         if (cap > S[i]) {
-          const want = Math.min(Ks * (cap - S[i]) * dt, maxCut);
+          // roots hold the soil: a forested slope loses far less to running water
+          const want = Math.min(Ks * (cap - S[i]) * dt * (1 - 0.7 * this.T[i]), maxCut);
           // Soil goes first; once it is gone the water wears the bedrock, much more slowly.
           const soil = Math.min(want, D[i] / morph);
           const rock = (want - soil) * this.rockHardness;
@@ -533,6 +541,53 @@ export class World {
     }
     S.set(S2);
     if (changed) this.terrainDirty = true;
+  }
+
+  // ---- forest ----
+  // How much forest each cell could hold: none above the treeline, on cliffs, on bare rock or
+  // under standing water; otherwise rain falls everywhere here, so nearly full cover.
+  forestRoom() {
+    const { N, H, D, WY, TK } = this;
+    for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
+      const i = y * N + x;
+      const slope = Math.sqrt((H[i + 1] - H[i - 1]) ** 2 + (H[i + N] - H[i - N]) ** 2) * 0.5;
+      const t = H[i] / this.top;
+      const alt = 1 - smooth(0.52, 0.7, t);
+      const steep = 1 - smooth(0.9, 1.5, slope);
+      const soil = smooth(0.005, 0.03, D[i]);
+      // very flat low ground (river plains) is a mix of meadow, marsh and woods
+      const plain = 0.35 + 0.65 * smooth(0.05, 0.4, slope) + 0.65 * smooth(0.12, 0.3, t);
+      TK[i] = WY[i] > 0.02 ? 0 : alt * steep * soil * Math.min(1, plain);
+    }
+  }
+
+  // Forest grows back slowly (about 30-50 years from open ground to closed forest), seeds into
+  // open ground from the forest next to it, and dies back where it can no longer grow.
+  forest(years) {
+    const { N, T, TK } = this;
+    this.forestRoom();
+    const g = 0.12 * years;
+    for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
+      const i = y * N + x, v = T[i], k = TK[i];
+      if (v > k) { T[i] = v - (v - k) * Math.min(1, 0.3 * years); continue; }
+      const nb = (T[i - 1] + T[i + 1] + T[i - N] + T[i + N]) * 0.25;
+      const seed = Math.max(v, 0.01 + 0.3 * nb);
+      T[i] = Math.min(k, v + g * seed * (1 - v / Math.max(k, 1e-3)));
+    }
+    this.terrainDirty = true;
+  }
+
+  // A touch: plant a stand of young trees (it still only grows where forest can grow)
+  plantTrees(x, y) {
+    const { N, T } = this;
+    const R = 3 * this.k, r = Math.ceil(R);
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx < 1 || yy < 1 || xx > N - 2 || yy > N - 2 || dx * dx + dy * dy > R * R) continue;
+      const i = yy * N + xx;
+      T[i] = Math.max(T[i], 0.35);
+    }
+    this.terrainDirty = true;
   }
 
   // Slow averages of the water: where it reliably flows, where it stands, how often it floods.
@@ -602,7 +657,7 @@ export class World {
           const b = c + nb[k];
           const rise = H[b] - (H[c] + w);             // bank standing above the water surface
           if (rise <= 0) continue;
-          const want = K * sp * Math.abs(turn) * out * Math.min(w, 0.1);
+          const want = K * sp * Math.abs(turn) * out * Math.min(w, 0.1) * (1 - 0.5 * this.T[b]); // a wooded bank holds
           const soil = Math.min(want, D[b]);
           const cut = Math.min(soil + (want - soil) * this.rockHardness, rise + w);
           if (cut <= 0) continue;
@@ -676,7 +731,8 @@ export class World {
         for (let k = 0; k < 4; k++) {
           const j = i + nb[k];
           const drop = H[i] - H[j];
-          const talus = W[i] > 0.15 || W[j] > 0.15 ? talusWet : talusDry;
+          // roots let a wooded slope stand steeper before it slides
+          const talus = (W[i] > 0.15 || W[j] > 0.15 ? talusWet : talusDry) * (1 + 0.4 * this.T[i]);
           // Soil creep: on dry hillsides soil moves a little toward every lower neighbour, which
           // rounds off one-cell rills that the grid would otherwise leave as straight scratches.
           let e = drop > talus ? drop - talus : 0;

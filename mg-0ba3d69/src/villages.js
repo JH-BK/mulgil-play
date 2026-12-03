@@ -145,9 +145,38 @@ export class Villages {
     }
   }
 
+  // A village clears fields around it and cuts firewood and timber from the forest beyond.
+  // Fields: the inner circle grows with the village and is kept open.
+  // Wood: about 0.05 cells of grown forest per person per year, taken from the ring outside the
+  // fields, most from the densest stands. If that ring is bare the village goes short of wood.
+  // Returns how well the village is supplied with wood (0..1).
+  useLand(v, dy) {
+    const { N, T } = this.w;
+    const k = this.k;
+    const rf = (1.5 + Math.sqrt(v.pop) * 0.25) * k, rw = rf * 2.6;
+    const r = Math.ceil(rw);
+    let stock = 0;
+    const ring = [];
+    for (let yy = v.y - r; yy <= v.y + r; yy++) for (let xx = v.x - r; xx <= v.x + r; xx++) {
+      if (xx < 1 || yy < 1 || xx > N - 2 || yy > N - 2) continue;
+      const d = Math.sqrt((xx - v.x) ** 2 + (yy - v.y) ** 2), i = yy * N + xx;
+      if (d <= rf) T[i] *= Math.max(0, 1 - 0.8 * dy);
+      else if (d <= rw) { stock += T[i]; ring.push(i); }
+    }
+    const need = 0.05 * v.pop * dy * k * k;
+    if (stock > 0) {
+      const take = Math.min(1, need / stock);
+      for (const i of ring) T[i] -= T[i] * take;
+    }
+    return Math.min(1, stock / Math.max(1e-6, need * 8)); // ~8 years of wood standing = well supplied
+  }
+
   live(v, dy, years) {
     if (v.ruinSince) return;
-    v.cap = this.capacity(v.x, v.y);
+    const wood = this.useLand(v, dy);
+    v.wood = wood;
+    // short of wood: fewer people can live there (no fuel, no timber)
+    v.cap = this.capacity(v.x, v.y) * (0.7 + 0.3 * wood);
     // Logistic growth toward what the land can feed. Above it, people drift away: at most 15% a
     // year, so one dry year thins a village instead of wiping it out.
     const r = 0.25;     // about 3 years to double while there is plenty of room
