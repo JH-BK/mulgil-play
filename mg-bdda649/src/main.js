@@ -202,12 +202,12 @@ const waterMat = new THREE.ShaderMaterial({
 const SKY = new THREE.Color(0xdce9ef);
 const naturalTerrainMat = new THREE.ShaderMaterial({
   uniforms: {
-    ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uAutumn: { value: 0 }, uLight: { value: LIGHT }, uSky: { value: SKY },
+    ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
     uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N },
   },
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
-    uniform float uMaxH, uSnow, uScale, uAutumn; uniform vec3 uLight, uSky; uniform vec2 uFog;
+    uniform float uMaxH, uSnow, uScale; uniform vec3 uLight, uSky; uniform vec2 uFog;
     varying float vH, vSoil, vFert, vTree, vWet, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
       vec3 n = normalize(vN);
@@ -232,12 +232,9 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       // open ground: meadow low down, alpine grass higher; fresh flood silt is lusher
       vec3 col = mix(meadow, alpine, smoothstep(0.45, 0.7, t + (nz - 0.5) * 0.08));
       col = mix(col, lush, smoothstep(0.0, 1.0, vFert) * 0.7);
-      // forest where the model has it: darker green, a little patchy, turning in autumn
+      // forest where the model has it: darker green, a little patchy
+      // (no autumn colour: at a year every few seconds it flashed on and off like orange stains)
       vec3 woods = forest * (0.9 + c0 * 0.16);
-      // autumn: broad patches of yellow and orange among the green, not every tree at once
-      float blot = vnoise(q * 0.35 + 11.0); // ("patch" is a reserved word in GLSL)
-      vec3 fall = mix(vec3(0.80, 0.66, 0.30), vec3(0.78, 0.45, 0.22), vnoise(q * 0.9 + 4.0));
-      woods = mix(woods, fall, uAutumn * smoothstep(0.45, 0.75, blot) * 0.55);
       // groves: thin cover reads as meadow with scattered trees, dense cover as woods
       col = mix(col, woods, smoothstep(0.35, 0.85, vTree + (nz - 0.5) * 0.35));
       float rk = smoothstep(0.3, 0.5, slope + (nz - 0.5) * 0.15);
@@ -476,8 +473,6 @@ function useSnapshot(m) {
   // snowline: lowest in mid-winter, highest in late summer
   const winter = 0.5 + 0.5 * Math.cos(2 * Math.PI * (m.phase - 0.875));
   naturalTerrainMat.uniforms.uSnow.value = 0.8 - 0.2 * winter;
-  // autumn colour peaks in mid-autumn (phase 0.5-0.75 is 가을)
-  naturalTerrainMat.uniforms.uAutumn.value = Math.max(0, Math.cos(2 * Math.PI * (m.phase - 0.62)) ** 3);
   ui.clock.textContent = m.alive ? `${m.year}년 · ${m.season} · 마을 ${m.alive}곳 ${m.people}명` : `${m.year}년 · ${m.season}`;
   const key = m.springs.join(';') + '|' + m.stones.join(';');
   if (key !== springsKey || m.terrain) { springsKey = key; rebuildSprings(m.springs, m.stones); }
