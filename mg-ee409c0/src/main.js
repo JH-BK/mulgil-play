@@ -447,39 +447,129 @@ const ringMat = new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true
 // rain falls from it in streaks. A great storm (a typhoon or a stalled monsoon front) is bigger and
 // darker and rains harder; rain the player called is a heavy grey cloud. Up close the clouds thin
 // out so they do not hide the land; the shadows and the rain stay.
-const puffTex = (() => {
-  // a cumulus heap: several round lobes with solid middles and short soft edges, flat at the base
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d');
-  const lobe = (x, y, r) => {
-    const grad = g.createRadialGradient(x, y, 0, x, y, r);
-    grad.addColorStop(0, 'rgba(255,255,255,1)');
-    grad.addColorStop(0.7, 'rgba(255,255,255,0.95)');
-    grad.addColorStop(0.9, 'rgba(255,255,255,0.4)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = grad;
-    g.beginPath(); g.arc(x, y, r, 0, 6.2832); g.fill();
+// The clouds are real 3D shapes, built once at startup like the land is: a cumulus is a cluster
+// of round lobes (a big middle, smaller ones around and on top), each a sphere roughened by smooth
+// noise, cut flat at the base where the rising air condenses. A storm cloud (cumulonimbus) is a
+// tall tower of lobes with a wide flat anvil on top. A few shapes of each are made, and each cloud
+// in the model picks one by its id and is placed, turned and sized from it (instanced, so all the
+// clouds are a handful of draw calls). The shader lights them like the land: the sun side bright,
+// the far side and the base grey-blue, a thin bright rim against the light, softer at the edges,
+// and darker for a storm.
+function noise3(x, y, z) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z), fx = x - ix, fy = y - iy, fz = z - iz;
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy), w = fz * fz * (3 - 2 * fz);
+  const h = (a, b, c) => hash(a * 73 + c * 151, b * 97 + c * 29);
+  const lerp = (p, q, t) => p + (q - p) * t;
+  return lerp(lerp(lerp(h(ix, iy, iz), h(ix + 1, iy, iz), u), lerp(h(ix, iy + 1, iz), h(ix + 1, iy + 1, iz), u), v),
+    lerp(lerp(h(ix, iy, iz + 1), h(ix + 1, iy, iz + 1), u), lerp(h(ix, iy + 1, iz + 1), h(ix + 1, iy + 1, iz + 1), u), v), w);
+}
+function cloudShape(seed, storm) {
+  // lobes: [x, y, z, radius, squash in y]
+  const lobes = [];
+  const rnd = (j) => hash(seed * 31 + 7, j);
+  // smaller lobes sit on the bigger ones, like a cauliflower: each new lobe is placed on the
+  // upper surface of one already there
+  const grow = (count, rMin, rMax, upOnly, j0) => {
+    for (let j = 0; j < count; j++) {
+      const host = lobes[Math.floor(rnd(j0 + j) * lobes.length)];
+      const a = rnd(j0 + 100 + j) * 6.2832, el = (upOnly ? 0.25 : -0.1) + rnd(j0 + 200 + j) * (upOnly ? 1.1 : 0.9);
+      const rr = rMin + rnd(j0 + 300 + j) * (rMax - rMin);
+      const d = host[3] * 0.85;
+      lobes.push([host[0] + Math.cos(a) * Math.cos(el) * d, host[1] + Math.sin(el) * d * host[4], host[2] + Math.sin(a) * Math.cos(el) * d * 0.8, rr, 0.9]);
+    }
   };
-  lobe(64, 78, 40); lobe(38, 84, 26); lobe(90, 84, 28); lobe(52, 58, 26); lobe(78, 54, 24); lobe(64, 44, 20);
-  // shade the underside, and cut the base flat
-  g.globalCompositeOperation = 'source-atop';
-  const shade = g.createLinearGradient(0, 30, 0, 112);
-  shade.addColorStop(0, 'rgba(255,255,255,0)');
-  shade.addColorStop(1, 'rgba(105,115,130,0.6)');
-  g.fillStyle = shade;
-  g.fillRect(0, 0, 128, 128);
-  g.globalCompositeOperation = 'destination-out';
-  const cut = g.createLinearGradient(0, 100, 0, 116);
-  cut.addColorStop(0, 'rgba(0,0,0,0)');
-  cut.addColorStop(1, 'rgba(0,0,0,1)');
-  g.fillStyle = cut;
-  g.fillRect(0, 100, 128, 28);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-})();
+  if (!storm) {
+    lobes.push([0, 0.2, 0, 0.42, 0.85]);
+    const ring = 5 + Math.floor(rnd(1) * 3);
+    for (let j = 0; j < ring; j++) {
+      const a = (j / ring) * 6.2832 + rnd(10 + j) * 0.8, d = 0.38 + rnd(20 + j) * 0.25;
+      lobes.push([Math.cos(a) * d, 0.1 + rnd(30 + j) * 0.1, Math.sin(a) * d * 0.7, 0.22 + rnd(40 + j) * 0.12, 0.75]);
+    }
+    grow(5, 0.16, 0.26, true, 1000);
+    grow(9, 0.08, 0.14, true, 2000);
+  } else {
+    for (let j = 0; j < 8; j++) {
+      const t = j / 7, a = rnd(90 + j) * 6.2832, d = 0.1 + rnd(100 + j) * 0.15;
+      lobes.push([Math.cos(a) * d, 0.25 + t * 1.65, Math.sin(a) * d, 0.46 - t * 0.14, 0.9]);
+    }
+    for (let j = 0; j < 6; j++) {
+      const a = (j / 6) * 6.2832 + rnd(110 + j), d = 0.45 + rnd(120 + j) * 0.2;
+      lobes.push([Math.cos(a) * d, 0.12 + rnd(130 + j) * 0.12, Math.sin(a) * d, 0.26 + rnd(140 + j) * 0.1, 0.8]);
+    }
+    grow(10, 0.12, 0.2, false, 3000);
+    lobes.push([0.2, 2.05, 0, 1.0, 0.2]);   // the anvil: wide and flat, spread downwind
+    lobes.push([-0.2, 2.0, 0.15, 0.7, 0.22]);
+    lobes.push([0.6, 2.02, -0.2, 0.6, 0.18]);
+  }
+  const pos = [], nrm = [];
+  const sphere = new THREE.IcosahedronGeometry(1, 2);
+  const sp = sphere.attributes.position.array;
+  for (const [lx, ly, lz, lr, sq] of lobes) {
+    for (let i = 0; i < sp.length; i += 3) {
+      const nx = sp[i], ny = sp[i + 1], nz = sp[i + 2];
+      // roughen the lobe with smooth noise (bumps of about a fifth of its size)
+      const bump = 1 + 0.22 * (noise3(nx * 2.2 + lx * 5 + seed, ny * 2.2 + ly * 5, nz * 2.2 + lz * 5) - 0.5)
+        + 0.12 * (noise3(nx * 5 + seed * 3, ny * 5, nz * 5) - 0.5);
+      let x = lx + nx * lr * bump, y = ly + ny * lr * bump * sq, z = lz + nz * lr * bump;
+      let ox = nx, oy = ny / sq, oz = nz;
+      if (y < 0) { y = 0; ox *= 0.3; oy = -1; oz *= 0.3; }   // the flat base
+      const ol = Math.hypot(ox, oy, oz);
+      pos.push(x, y, z); nrm.push(ox / ol, oy / ol, oz / ol);
+    }
+  }
+  sphere.dispose();
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('aFade', new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_SHAPE), 1));
+  g.setAttribute('aDark', new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_SHAPE), 1));
+  return g;
+}
+const MAX_PER_SHAPE = 48;
+const cloudMat = new THREE.ShaderMaterial({
+  transparent: true,
+  uniforms: { uLight: { value: LIGHT }, uSky: { value: new THREE.Color(0xdce9ef) }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) },
+    uLit: { value: new THREE.Color(1, 0.995, 0.975) }, uShade: { value: new THREE.Color(0.6, 0.66, 0.76) } },
+  vertexShader: `
+    attribute float aFade, aDark;
+    varying vec3 vN, vView; varying float vFade, vDark, vY, vDist;
+    void main() {
+      mat4 m = modelMatrix * instanceMatrix;
+      vec4 wp = m * vec4(position, 1.0);
+      vN = normalize(mat3(m) * normal);
+      vView = normalize(cameraPosition - wp.xyz);
+      vFade = aFade; vDark = aDark; vY = position.y;
+      vec4 mv = viewMatrix * wp;
+      vDist = length(mv.xyz);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    uniform vec3 uLight, uSky, uLit, uShade; uniform vec2 uFog;
+    varying vec3 vN, vView; varying float vFade, vDark, vY, vDist;
+    void main() {
+      vec3 n = normalize(vN), v = normalize(vView);
+      float sun = clamp(dot(n, uLight) * 0.55 + 0.45, 0.0, 1.0);          // soft, light wraps round
+      vec3 col = mix(uShade, uLit, sun);
+      col *= mix(0.72, 1.0, smoothstep(0.0, 0.55, vY));                    // the base is in shadow
+      float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+      col += rim * 0.22 * clamp(dot(-v, uLight) * 0.5 + 0.5, 0.0, 1.0);    // bright edge against the sun
+      col = mix(col, col * vec3(0.46, 0.5, 0.56), vDark);                  // storm clouds
+      float a = vFade * (1.0 - 0.55 * pow(1.0 - abs(dot(n, v)), 5.0));    // softer at the silhouette
+      float haze = smoothstep(uFog.x, uFog.y, vDist);
+      gl_FragColor = vec4(mix(col, uSky, haze * 0.4), a);
+    }`,
+});
+const CUMULUS = 6, STORMS = 2;
+const cloudShapes = [];
+for (let j = 0; j < CUMULUS + STORMS; j++) {
+  const mesh = new THREE.InstancedMesh(cloudShape(j + 1, j >= CUMULUS), cloudMat, MAX_PER_SHAPE);
+  mesh.count = 0;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 4;
+  cloudShapes.push(mesh);
+}
 const cloudGroup = new THREE.Group();
+cloudGroup.add(...cloudShapes);
 scene.add(cloudGroup);
 const MAX_STREAKS = 2400;
 const rainGeo = new THREE.BufferGeometry();
@@ -506,11 +596,13 @@ function drawClouds(cs) {
   }
 }
 // called every frame: puffs follow the clouds, shadows and rain are laid out
+const p3c = new THREE.Vector3(), s3c = new THREE.Vector3(), qc = new THREE.Quaternion(), m4c = new THREE.Matrix4(), yAxisC = new THREE.Vector3(0, 1, 0);
 function updateClouds(now, camDist) {
   const c = (N - 1) / 2, k = N / 192;
   const up = Math.min(1, Math.max(0, (camDist - N * 0.45) / (N * 0.7)));  // thin out up close
-  let p = 0, sh = 0, st = 0;
+  let sh = 0, st = 0;
   const pos = rainGeo.attributes.position.array;
+  for (const mesh of cloudShapes) mesh.count = 0;
   // rain the player called rains for about a second at this speed of time; its cloud is shown over
   // the spot for about four seconds (1.6 years), fading, so the player can see it
   const list = cloudList.filter((cl) => cl[5] !== 2);
@@ -521,23 +613,27 @@ function updateClouds(now, camDist) {
     const fade = Math.max(0, Math.min(1, (edge + r) / r)) * Math.min(1, alpha * 2.5);
     if (fade <= 0) continue;
     const heavy = kind === 1 ? 1 : kind === 2 ? 0.7 : Math.min(1, Math.max(0, (power - 0.8) / 0.8)) * 0.4;
-    // an ordinary rain system shows as a few scattered, clearly drawn heaps (a faint veil over the
-    // whole system read as fog); a great storm or called rain is one heavy, dark mass
-    const puffs = kind === 1 ? 14 : kind === 2 ? 8 : 6;
-    const base = (look === 'natural' ? (kind ? 0.8 : 0.6) : cloudLook[1] * (kind ? 4 : 2)) * fade * up;
-    const dark = kind ? 0.62 : 0.12 * heavy;
-    const col = look === 'natural' ? new THREE.Color().setRGB(1 - dark, 1 - dark * 0.92, 1 - dark * 0.8) : new THREE.Color(cloudLook[0]);
-    for (let j = 0; j < puffs; j++) {
-      let s = cloudGroup.children[p];
-      if (!s) { s = new THREE.Sprite(new THREE.SpriteMaterial({ map: puffTex, transparent: true, depthWrite: false })); cloudGroup.add(s); }
-      const a = hash(id, j) * 6.2832, d = Math.sqrt(hash(id, j + 20)) * 0.6 * r;
-      const size = kind ? (0.26 + 0.2 * hash(id, j + 40)) * r * (kind === 1 ? 1.2 : 1.7) : (0.12 + 0.1 * hash(id, j + 40)) * r;
-      s.position.set(x + Math.cos(a) * d - c, CLOUD_Y + (hash(id, j + 60) - 0.3) * 0.18 * r, y + Math.sin(a) * d - c);
-      s.scale.set(size * 2, size * 1.25, 1);
-      s.material.color.copy(col);
-      s.material.opacity = base * (0.7 + 0.3 * hash(id, j + 80));
-      s.visible = base > 0.01;
-      p++;
+    // an ordinary rain system shows as a few scattered cumulus; a great storm as a towering
+    // cumulonimbus among dark heaps; called rain as one low, dark mass
+    const look_a = look === 'natural' ? 1 : 0.55;
+    const a0 = look_a * fade * up;
+    const dark = kind ? 0.85 : 0.25 * heavy;
+    const parts = kind === 1 ? 5 : kind === 2 ? 3 : 2;
+    for (let j = 0; j < parts; j++) {
+      const storm = kind === 1 && j === 0;
+      const shape = storm ? CUMULUS + Math.floor(hash(id, 3) * STORMS) : Math.floor(hash(id, j + 5) * CUMULUS);
+      const mesh = cloudShapes[shape];
+      if (mesh.count >= MAX_PER_SHAPE) continue;
+      const a = hash(id, j) * 6.2832, d = j === 0 ? 0 : (0.3 + 0.35 * hash(id, j + 20)) * r;
+      const size = storm ? 0.42 * r : kind === 2 ? (0.42 + 0.12 * hash(id, j + 40)) * r : kind === 1 ? (0.2 + 0.1 * hash(id, j + 40)) * r : (0.12 + 0.07 * hash(id, j + 40)) * r;
+      p3c.set(x + Math.cos(a) * d - c, CLOUD_Y - (kind === 2 ? 0.25 : 0.1) * size, y + Math.sin(a) * d - c);
+      qc.setFromAxisAngle(yAxisC, hash(id, j + 60) * 6.2832);
+      s3c.set(size, size * (kind === 2 ? 0.7 : 1), size);
+      m4c.compose(p3c, qc, s3c);
+      const ix = mesh.count++;
+      mesh.setMatrixAt(ix, m4c);
+      mesh.geometry.attributes.aFade.array[ix] = a0;
+      mesh.geometry.attributes.aDark.array[ix] = storm || kind === 2 ? dark : dark * 0.7;
     }
     // the shadow, cast away from the sun
     if (sh < MAX_SHADOWS) {
@@ -558,7 +654,11 @@ function updateClouds(now, camDist) {
       st++;
     }
   }
-  for (; p < cloudGroup.children.length; p++) cloudGroup.children[p].visible = false;
+  for (const mesh of cloudShapes) {
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.geometry.attributes.aFade.needsUpdate = mesh.geometry.attributes.aDark.needsUpdate = true;
+  }
+  cloudMat.uniforms.uFog.value.set(camDist + N * 0.4, camDist + N * 2.2);
   for (let j = sh; j < MAX_SHADOWS; j++) cloudShadows.value[j].set(0, 0, 0, 0);
   rainGeo.attributes.position.needsUpdate = true;
   rainGeo.setDrawRange(0, st * 2);
@@ -1226,7 +1326,6 @@ function applyLook(name) {
   roadMat.blending = L.road.blending;
   roadMat.needsUpdate = true;
   cloudLook = L.cloud;
-  cloudGroup.children.forEach((m) => m.material.color.setHex(L.cloud[0]));
   document.body.dataset.look = name;
   ui.look.textContent = T[L.label];
   try { localStorage.setItem('look', name); } catch {}

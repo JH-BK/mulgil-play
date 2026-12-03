@@ -186,135 +186,6 @@ function prepare(b) {
     if (focus[i] && fastQ[i] > slowQ[i]) { eQ[i] = fastQ[i]; eFx[i] = fastFx[i]; eFy[i] = fastFy[i]; }
     else { eQ[i] = slowQ[i]; eFx[i] = slowFx[i]; eFy[i] = slowFy[i]; }
   }
-  // running water: rivers as smooth lines (see 3. above)
-  // a. starts: cells in the middle of a channel
-  for (let h = 0; h < nodes.length; h++) mark[nodes[h]] = 0;
-  nodes.length = 0;
-  for (let y = 1; y < N - 1; y++) {
-    for (let x = 1; x < N - 1; x++) {
-      const i = y * N + x, q = eQ[i];
-      if (q <= 0.02 || sea[i]) continue;
-      const fx = eFx[i], fy = eFy[i], fl = Math.sqrt(fx * fx + fy * fy);
-      if (fl < 1e-9) continue;
-      const px = Math.round(-fy / fl), py = Math.round(fx / fl); // across the flow, as a step to a neighbour
-      if (q > eQ[i + py * N + px] && q > eQ[i - py * N - px]) { mark[i] = 1; down[i] = -1; nodes.push(i); }
-    }
-  }
-  // b. follow each one downstream, always to the neighbour ahead with the most flow, until the water
-  //    is gone or meets the sea; chains join where they meet
-  const r = Math.SQRT1_2;
-  for (let h = 0; h < nodes.length; h++) {
-    const i = nodes[h], x = i % N, y = (i - x) / N;
-    if (x < 1 || y < 1 || x > N - 2 || y > N - 2) continue;
-    const fx = eFx[i], fy = eFy[i], fl = Math.sqrt(fx * fx + fy * fy);
-    if (fl < 1e-9) continue;
-    const dx = fx / fl, dy = fy / fl;
-    let best = -1, bq = -1;
-    for (const [ex, ey] of [[dx, dy], [(dx - dy) * r, (dx + dy) * r], [(dx + dy) * r, (dy - dx) * r]]) {
-      const ox = Math.round(ex), oy = Math.round(ey);
-      const j = i + oy * N + ox;
-      if ((ox || oy) && eQ[j] > bq) { bq = eQ[j]; best = j; }
-    }
-    if (best < 0 || sea[best] || bq < 0.01) continue;
-    down[i] = best;
-    if (!mark[best]) { mark[best] = 1; down[best] = -1; nodes.push(best); }
-  }
-  // c. the main stream into each cell: of the cells flowing into it, the one with most flow
-  for (let h = 0; h < nodes.length; h++) up[nodes[h]] = -1;
-  for (let h = 0; h < nodes.length; h++) {
-    const i = nodes[h], d = down[i];
-    if (d >= 0 && (up[d] < 0 || eQ[i] > eQ[up[d]])) up[d] = i;
-  }
-  // the river's whole discharge at each point: its flow summed across the channel (the cells to
-  // either side while the flow keeps falling off), so a river spread over three cells is as wide
-  // as its total flow calls for (channel width goes with the square root of discharge: Leopold and
-  // Maddock 1953)
-  for (let h = 0; h < nodes.length; h++) {
-    const i = nodes[h], qi = eQ[i];
-    let sum = qi;
-    const fx = eFx[i], fy = eFy[i], fl = Math.sqrt(fx * fx + fy * fy);
-    if (fl > 1e-9) {
-      const px = Math.round(-fy / fl), py = Math.round(fx / fl), step = py * N + px;
-      for (const sgn of [1, -1]) {
-        let prev = qi;
-        for (let t = 1, j = i; t <= 4; t++) {
-          j += sgn * step;
-          if (j < 0 || j >= n) break;
-          const qj = eQ[j];
-          if (qj > prev || qj < 0.25 * qi) break;
-          sum += qj; prev = qj;
-        }
-      }
-    }
-    qRaw[i] = sum * ik;  // in reference-grid cells across
-  }
-  // d. each point moved to the weighted average of the chain four cells up and down it (so steps
-  //    along the grid become curves), then a little to the side by a fixed noise (so long straight
-  //    runs wander gently, as real streams do)
-  const amp = 10 * k / REF_CELL, freq = REF_CELL / (180 * k);   // 10 m to the side, every ~180 m
-  for (let h = 0; h < nodes.length; h++) {
-    const i = nodes[h];
-    let sx = (i % N) * SMOOTH[0], sy = ((i / N) | 0) * SMOOTH[0], sw = SMOOTH[0], sq = qRaw[i] * SMOOTH[0];
-    let ax = i % N, ay = (i / N) | 0, bx = ax, by = ay;
-    let span = 0; // how long the chain is around this point (up to MIN_RUN cells each way)
-    for (let t = 1, j = i; t < MIN_RUN; t++) {
-      j = down[j]; if (j < 0) break;
-      span++;
-      if (t >= SMOOTH.length) continue;
-      const jx = j % N, jy = (j / N) | 0;
-      sx += jx * SMOOTH[t]; sy += jy * SMOOTH[t]; sw += SMOOTH[t]; sq += qRaw[j] * SMOOTH[t]; bx = jx; by = jy;
-    }
-    for (let t = 1, j = i; t < MIN_RUN; t++) {
-      j = up[j]; if (j < 0) break;
-      span++;
-      if (t >= SMOOTH.length) continue;
-      const jx = j % N, jy = (j / N) | 0;
-      sx += jx * SMOOTH[t]; sy += jy * SMOOTH[t]; sw += SMOOTH[t]; sq += qRaw[j] * SMOOTH[t]; ax = jx; ay = jy;
-    }
-    keep[i] = span >= MIN_RUN ? 1 : 0;
-    sx /= sw; sy /= sw; qSm[i] = sq / sw;
-    const tx = bx - ax, ty = by - ay, tl = Math.sqrt(tx * tx + ty * ty);
-    if (tl > 0) {
-      const off = amp * (2 * valueNoise(sx * freq, sy * freq) - 1);
-      sx += -ty / tl * off; sy += tx / tl * off;
-    }
-    posX[i] = sx; posY[i] = sy;
-  }
-  // e. each step of a chain goes into the fine grid as the signed distance from the line (+ on its
-  //    left, - on its right) and the half width there. The signed distance changes in a straight
-  //    line across a stream, so the GPU's blending between grid points keeps it exact, and even a
-  //    stream far narrower than the grid stays a continuous line (a plain distance has a kink at
-  //    the line, and a thin stream came out as a row of beads).
-  const F = 2 * N, L = b.line; // pairs: signed distance (cells), half width (cells)
-  for (let t = 0; t < L.length; t += 2) { L[t] = FAR; L[t + 1] = 0; }
-  for (let h = 0; h < nodes.length; h++) {
-    const i = nodes[h], d = down[i];
-    if (!keep[i]) continue;                                // a short trickle that soon spreads out
-    line[i] = Math.max(line[i], 0.1);                      // for houses, roads and the water level
-    if (d < 0) continue;
-    const width = Math.max(8, 32 * Math.sqrt(qSm[i]));   // metres
-    const hw = Math.min(1.2, 0.5 * width * k / REF_CELL);
-    const x0 = posX[i], y0 = posY[i], x1 = posX[d], y1 = posY[d];
-    const sx = x1 - x0, sy = y1 - y0, len = Math.sqrt(sx * sx + sy * sy);
-    if (len < 1e-6) continue;
-    const ux = sx / len, uy = sy / len;
-    const reach = hw + 1;
-    const tx0 = Math.max(0, Math.floor((Math.min(x0, x1) - reach) * 2)), tx1 = Math.min(F - 1, Math.ceil((Math.max(x0, x1) + reach) * 2));
-    const ty0 = Math.max(0, Math.floor((Math.min(y0, y1) - reach) * 2)), ty1 = Math.min(F - 1, Math.ceil((Math.max(y0, y1) + reach) * 2));
-    for (let ty = ty0; ty <= ty1; ty++) {
-      for (let tx = tx0; tx <= tx1; tx++) {
-        const gx = tx * 0.5 - x0, gy = ty * 0.5 - y0;
-        const along = gx * ux + gy * uy, side = gx * -uy + gy * ux;
-        // beyond the ends: the distance to the end point, on the same side
-        const dist = along < 0 ? Math.sqrt(gx * gx + gy * gy) : along > len ? Math.sqrt((gx - sx) ** 2 + (gy - sy) ** 2) : Math.abs(side);
-        if (dist > reach) continue;
-        const ti = (ty * F + tx) * 2;
-        if (dist < Math.abs(L[ti])) { L[ti] = side < 0 ? -dist : dist; L[ti + 1] = hw; }
-        // a cell the drawn line reaches keeps its water level at least on the ground
-        if (dist < hw) touched[Math.min(N - 1, (ty + 1) >> 1) * N + Math.min(N - 1, (tx + 1) >> 1)] = 1;
-      }
-    }
-  }
   // separable 1-2-1 blur of the standing water, twice (about a 5x5 soft kernel)
   for (let pass = 0; pass < 2; pass++) {
     const src = pass === 0 ? m : blur;
@@ -366,6 +237,170 @@ function prepare(b) {
       // edge falls where the land rises above the water
       b.dep[i] = lvl > -1e9 ? Math.max(floor, Math.min(lvl - H[i], 0.05 * k)) : 0.004 * k;
     }
+  }
+  traceRivers(b, eQ, eFx, eFy, sea, k);
+}
+
+// ---- rivers as streamlines ----
+// A river is drawn along a streamline of the water's flow (its direction averaged over the year, or
+// over the last couple of weeks where the player has just acted), traced in small steps between
+// cells, so its course follows the water and is not tied to the grid:
+// 1. Starts: cells in the middle of a channel (more flow than both neighbours across the flow),
+//    the smallest first, so headwaters start their streams and the larger rivers grow from them.
+// 2. From a start the line runs downstream in half-cell steps (second-order Runge-Kutta on the
+//    blended flow direction). After each step it is drawn a little toward the side with more flow,
+//    so it keeps to the thalweg (the line of strongest flow) instead of drifting onto the banks.
+// 3. It ends where the flow fades out, at the sea, in standing water, or where it meets a stream
+//    already drawn (a confluence: it joins that stream's line). A start too close to a stream
+//    already drawn is skipped, so a channel spread over several cells gets one line, not several.
+// 4. Lines shorter than about 150 m (5 reference cells) that join nothing are dropped.
+// 5. Width follows the discharge (the flow summed across the channel): 32 m x sqrt(discharge),
+//    at least 8 m, narrowing over the first few steps from the source.
+// Each step goes into the fine grid as before (signed distance and half width).
+// Tried before: cells chained into a line and smoothed afterwards. The result still followed the
+// grid in places, wandered by a made-up noise, and a big new stream came out as a braided fan.
+const R_Q0 = 0.02;        // flow (reference units) at which a stream is drawn
+const R_STEP = 0.5;       // cells per tracing step
+let rOcc = null, rStep = null, rQx = null, rCell = null, rLineCache = null, rTick = 0;
+function traceRivers(b, Q, Fx, Fy, sea, k) {
+  const n = N * N, F = 2 * N, ik = 1 / k;
+  if (!rOcc || rOcc.length !== F * F) {
+    rOcc = new Int32Array(F * F); rStep = new Int32Array(F * F); rQx = new Float32Array(n); rCell = new Uint8Array(n);
+    rLineCache = new Float32Array(2 * F * F); rTick = 0;
+  }
+  // rivers change slowly: they are traced on every third picture, and the last tracing is reused
+  // in between
+  if (rTick++ % 3) { b.line.set(rLineCache); markRiverCells(b, n, k); return; }
+  const L = rLineCache;
+  const at = (A, x, y) => {
+    x = Math.min(N - 1.001, Math.max(0, x)); y = Math.min(N - 1.001, Math.max(0, y));
+    const ix = x | 0, iy = y | 0, fx = x - ix, fy = y - iy, i = iy * N + ix;
+    return A[i] * (1 - fx) * (1 - fy) + A[i + 1] * fx * (1 - fy) + A[i + N] * (1 - fx) * fy + A[i + N + 1] * fx * fy;
+  };
+  // the discharge across the channel at each flowing cell (for widths)
+  const seeds = [];
+  for (let y = 1; y < N - 1; y++) {
+    for (let x = 1; x < N - 1; x++) {
+      const i = y * N + x, q = Q[i];
+      rQx[i] = 0;
+      if (q <= R_Q0 || sea[i]) continue;
+      const fx = Fx[i], fy = Fy[i], fl = Math.sqrt(fx * fx + fy * fy);
+      if (fl < 1e-9) continue;
+      const px = Math.round(-fy / fl), py = Math.round(fx / fl), step = py * N + px;
+      let sum = q;
+      for (const sgn of [1, -1]) {
+        let prev = q;
+        for (let t = 1, j = i; t <= 4; t++) {
+          j += sgn * step;
+          if (j < 0 || j >= n) break;
+          const qj = Q[j];
+          if (qj > prev || qj < 0.25 * q) break;
+          sum += qj; prev = qj;
+        }
+      }
+      rQx[i] = sum * ik;
+      if (q > Q[i + step] && q > Q[i - step]) seeds.push(i);
+    }
+  }
+  seeds.sort((u, v) => Q[u] - Q[v]);
+  rOcc.fill(0); rCell.fill(0);
+  for (let t = 0; t < L.length; t += 2) { L[t] = FAR; L[t + 1] = 0; }
+  const lines = [];             // arrays of points [x, y, x, y, ...]
+  const dsep = Math.max(1, Math.round(1.4 * k * 2));  // fine cells: keep starts this far from streams
+  // a stream mark within rad fine cells: of another line (self = this line's id), or, with
+  // before > 0, of this line itself from before that step (it is circling back)
+  const near = (x, y, rad, self, before = 0) => {
+    const cx = Math.round(x * 2), cy = Math.round(y * 2);
+    let best = -1, bd = 1e9;
+    for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
+      const xx = cx + dx, yy = cy + dy;
+      if (xx < 0 || yy < 0 || xx >= F || yy >= F) continue;
+      const o = rOcc[yy * F + xx];
+      if (!o) continue;
+      if (before > 0 ? o !== self || rStep[yy * F + xx] >= before : o === self) continue;
+      const d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = yy * F + xx; }
+    }
+    return best;
+  };
+  const dir = (x, y) => {
+    const fx = at(Fx, x, y), fy = at(Fy, x, y), fl = Math.sqrt(fx * fx + fy * fy);
+    return fl > 1e-9 ? [fx / fl, fy / fl] : null;
+  };
+  for (const s0 of seeds) {
+    let x = s0 % N, y = (s0 - x) / N;
+    if (near(x, y, dsep, 0) >= 0) continue;
+    const id = lines.length + 1, pts = [x, y];
+    let joined = -1;
+    for (let t = 0; t < 8 * N; t++) {
+      const d1 = dir(x, y);
+      if (!d1) break;
+      const d2 = dir(x + d1[0] * R_STEP * 0.5, y + d1[1] * R_STEP * 0.5) || d1;
+      let nx = x + d2[0] * R_STEP, ny = y + d2[1] * R_STEP;
+      // keep to the thalweg: lean toward the side with more flow
+      const qa = at(Q, nx - d2[1] * 0.35, ny + d2[0] * 0.35), qb = at(Q, nx + d2[1] * 0.35, ny - d2[0] * 0.35);
+      const lean = Math.max(-1, Math.min(1, (qa - qb) / (qa + qb + 1e-9))) * 0.15;
+      nx += -d2[1] * lean; ny += d2[0] * lean;
+      if (nx < 1 || ny < 1 || nx > N - 2 || ny > N - 2) break;
+      const ci = Math.round(ny) * N + Math.round(nx);
+      if (sea[ci] || b.vis[ci] > 0.3) { pts.push(nx, ny); break; }      // reached the sea or a lake
+      if (at(Q, nx, ny) < R_Q0 * 0.5) break;                             // the flow fades out
+      const o = near(nx, ny, 1, id);                                     // another stream: join it
+      if (o >= 0) { joined = o; pts.push((o % F) * 0.5, ((o / F) | 0) * 0.5); break; }
+      if ((pts.length >> 1) > 8 && near(nx, ny, 1, id, (pts.length >> 1) - 6) >= 0) break;  // circling back
+      pts.push(nx, ny);
+      x = nx; y = ny;
+      // mark as we go (only this line's own marks are tested above, by step)
+      const fi = Math.round(ny * 2) * F + Math.round(nx * 2);
+      if (!rOcc[fi]) { rOcc[fi] = id; rStep[fi] = pts.length >> 1; }
+    }
+    const len = (pts.length / 2 - 1) * R_STEP;
+    if (len < 5 * k && joined < 0) {      // too short: take its marks back
+      for (let p = 0; p < pts.length; p += 2) {
+        const fi = Math.round(pts[p + 1] * 2) * F + Math.round(pts[p] * 2);
+        if (rOcc[fi] === id) rOcc[fi] = 0;
+      }
+      lines.push(null);
+      continue;
+    }
+    lines.push(pts);
+  }
+  // draw the lines: signed distance and half width on the fine grid
+  for (const pts of lines) {
+    if (!pts) continue;
+    const m = pts.length / 2;
+    for (let p = 0; p + 1 < m; p++) {
+      const x0 = pts[2 * p], y0 = pts[2 * p + 1], x1 = pts[2 * p + 2], y1 = pts[2 * p + 3];
+      const qx = Math.max(at(rQx, x0, y0), R_Q0 * ik);
+      const width = Math.max(8, 32 * Math.sqrt(qx)) * Math.min(1, 0.45 + 0.14 * p);  // narrower at the source
+      const hw = Math.min(1.2, 0.5 * width * k / REF_CELL);
+      const sx = x1 - x0, sy = y1 - y0, len = Math.sqrt(sx * sx + sy * sy);
+      if (len < 1e-6) continue;
+      const ux = sx / len, uy = sy / len, reach = hw + 1;
+      const tx0 = Math.max(0, Math.floor((Math.min(x0, x1) - reach) * 2)), tx1 = Math.min(F - 1, Math.ceil((Math.max(x0, x1) + reach) * 2));
+      const ty0 = Math.max(0, Math.floor((Math.min(y0, y1) - reach) * 2)), ty1 = Math.min(F - 1, Math.ceil((Math.max(y0, y1) + reach) * 2));
+      for (let ty = ty0; ty <= ty1; ty++) {
+        for (let tx = tx0; tx <= tx1; tx++) {
+          const gx = tx * 0.5 - x0, gy = ty * 0.5 - y0;
+          const along = gx * ux + gy * uy, side = gx * -uy + gy * ux;
+          const dist = along < 0 ? Math.sqrt(gx * gx + gy * gy) : along > len ? Math.sqrt((gx - sx) ** 2 + (gy - sy) ** 2) : Math.abs(side);
+          if (dist > reach) continue;
+          const ti = (ty * F + tx) * 2;
+          if (dist < Math.abs(L[ti])) { L[ti] = side < 0 ? -dist : dist; L[ti + 1] = hw; }
+          if (dist < hw) rCell[Math.min(N - 1, (ty + 1) >> 1) * N + Math.min(N - 1, (tx + 1) >> 1)] = 1;
+        }
+      }
+    }
+  }
+  b.line.set(L);
+  markRiverCells(b, n, k);
+}
+// cells under a drawn stream: kept off by houses and roads, and the water level on the ground
+function markRiverCells(b, n, k) {
+  for (let i = 0; i < n; i++) {
+    if (!rCell[i]) continue;
+    if (b.wet[i] < 0.1) b.wet[i] = 0.1;
+    if (b.dep[i] < 0.004 * k) b.dep[i] = 0.004 * k;
   }
 }
 
@@ -441,7 +476,7 @@ function wasmEngine(seed) {
     prepare: (b) => {
       M._mg_prepare(c);
       b.dep.set(disp(0)); b.vis.set(disp(1)); b.spd.set(disp(2)); b.trace.set(disp(3)); b.wet.set(disp(4));
-      b.line.set(new Float32Array(M.HEAPF32.buffer, M._mg_disp(c, 5), 8 * n));
+      traceRivers(b, disp(5), disp(6), disp(7), new Uint8Array(M.HEAPU8.buffer, M._mg_sea(c), n), N / 192);
     },
     state: (sel) => JSON.parse(M.UTF8ToString(M._mg_state(c, sel || 0))),
     terrain: () => ({ H: grid(0).slice(), D: grid(1).slice(), F: grid(2).slice(), T: grid(3).slice(), works: grid(4).slice() }),
@@ -612,7 +647,7 @@ function startWorld(seed, years) {
   running = false;
   if (eng) eng.free();
   eng = useWasm && Core ? wasmEngine(seed) : jsEngine(seed);
-  touchLog = []; pendingNotes.length = 0;
+  touchLog = []; pendingNotes.length = 0; rTick = 0;
   stepCount = 0;
   lastTerrainSent = -1;
   const steps = Math.round((years * YEAR) / DT);

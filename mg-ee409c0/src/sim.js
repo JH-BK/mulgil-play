@@ -285,7 +285,9 @@ export class World {
     this.friction = 0.6;      // per second, fraction of pipe flux lost (keeps rivers from speeding up forever)
     this.shallowDrag = 0;     // extra friction for thin water (per second, divided by depth + 0.05)
     this.evaporation = 0.01;  // per second, fraction of depth
-    this.springRate = 9;      // water volume per second per spring
+    // water volume per second per spring: about as much as the biggest river on the map (it was
+    // six times that, which spread into a wide braided sheet down the valley)
+    this.springRate = 1.5;
     // Scale: the highest peak (42 cells) is taken as about 1,500 m, so one cell is about 36 m and
     // one year is 30 simulated seconds. Rain then comes to about 1.3 m a year and a big river runs
     // 1-6 m deep, close to Korea. Erosion is set to real rates for a few centuries: a river bed
