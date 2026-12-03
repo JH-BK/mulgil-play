@@ -14,6 +14,9 @@
     letter-spacing: 0.3em; font-weight: 600; color: #e6f4ff; pointer-events: none; }
   #clock { position: fixed; top: max(16px, env(safe-area-inset-top)); right: 18px; font-size: 15px;
     color: #a9cdf5; letter-spacing: 0.08em; pointer-events: none; font-variant-numeric: tabular-nums; }
+  html[lang="en"] #title { letter-spacing: 0.12em; }
+  #clock { white-space: pre-line; text-align: right; line-height: 1.4; }
+  html[lang="en"] #hint { top: max(66px, calc(env(safe-area-inset-top) + 52px)); }
   #hint { position: fixed; top: max(48px, calc(env(safe-area-inset-top) + 34px)); left: 18px; right: 18px;
     font-size: 13px; color: #8fb6e6; pointer-events: none; transition: opacity 0.8s; }
   #hint.gone { opacity: 0; }
@@ -24,9 +27,10 @@
     -webkit-tap-highlight-color: transparent; }
   #bar button.on { background: rgba(60, 140, 230, 0.35); border-color: #7cc4ff; color: #eaf6ff; }
   #bar button:active { transform: scale(0.96); }
+  #bar button.small { flex: 0 0 44px; }
   #tools { position: fixed; left: 0; right: 0; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px);
     display: flex; gap: 6px; justify-content: center; align-items: center; padding: 0 12px; }
-  #tools button { width: 46px; height: 46px; border-radius: 50%; border: 1px solid #2c4f86;
+  #tools button { white-space: nowrap; min-width: 46px; height: 46px; padding: 0 8px; border-radius: 50%; border: 1px solid #2c4f86;
     background: rgba(8, 20, 46, 0.7); color: #9cc0ee; font: inherit; font-size: 15px; cursor: pointer;
     -webkit-tap-highlight-color: transparent; }
   #tools button.on { background: rgba(60, 140, 230, 0.4); border-color: #7cc4ff; color: #eaf6ff; }
@@ -64,16 +68,16 @@
   body.clean #title, body.clean #hint, body.clean #bar, body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-f709acd/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-f709acd/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-807edfd/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-807edfd/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
 <div id="stage"></div>
-<div id="title">이름 미정</div>
+<div id="title" data-t="title">이름 미정</div>
 <div id="clock"></div>
-<div id="hint">도구를 고르고 땅을 톡 · 마을을 누르면 마을 이야기</div>
+<div id="hint" data-t="hint">도구를 고르고 땅을 톡 · 마을을 누르면 마을 이야기</div>
 <div id="story" hidden>
-  <button id="storyClose" aria-label="닫기">×</button>
+  <button id="storyClose" aria-label="닫기" data-t-label="close">×</button>
   <div id="storyName"></div>
   <div id="storyMeaning"></div>
   <div id="storyNow"></div>
@@ -81,17 +85,18 @@
   <ol id="storyLog"></ol>
 </div>
 <div id="tools">
-  <span id="touches" title="손길: 10년에 하나씩 차올라요"></span>
-  <button data-tool="stone" class="on">돌</button>
-  <button data-tool="rain">비</button>
-  <button data-tool="tree">나무</button>
-  <button data-tool="spring">샘</button>
+  <span id="touches" title="손길: 10년에 하나씩 차올라요" data-t-title="touches"></span>
+  <button data-tool="stone" class="on" data-t="stone">돌</button>
+  <button data-tool="rain" data-t="rain">비</button>
+  <button data-tool="tree" data-t="tree">나무</button>
+  <button data-tool="spring" data-t="spring">샘</button>
 </div>
 <div id="bar">
   <button id="look">시뮬레이션</button>
-  <button id="fast">빠르게</button>
-  <button id="regen">새 지형</button>
+  <button id="fast" data-t="fast">빠르게</button>
+  <button id="regen" data-t="regen">새 지형</button>
+  <button id="lang" class="small" data-t="lang">EN</button>
 </div>
-<script type="module" src="./mg-f709acd/src/main.js"></script>
+<script type="module" src="./mg-807edfd/src/main.js"></script>
 </body>
 </html>

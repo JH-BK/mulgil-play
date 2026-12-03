@@ -23,6 +23,22 @@ const FIRSTS = {
   너른: '너른 벌판의', 윗: '높은 곳의', 아랫: '낮은 곳의', 샘: '샘이 솟는 곳의', 돌: '돌 많은 곳의',
   바람: '바람 센 언덕의', 안: '깊숙한 안쪽의', 새: '새로 생긴',
 };
+// The same names in English, built the way English place names often are (Willow + ford,
+// Pine + dale, Broad + field). Each Korean part has its own English part, so the English names
+// are as distinct as the Korean ones.
+const ENDINGS_EN = {
+  나루: ['ford', 'A ferry village'], 여울: ['shoal', 'A village at the rapids'], 골: ['dale', 'A valley village'],
+  들: ['field', 'A field village'], 마루: ['hill', 'A hilltop village'], 바위: ['rock', 'A village of rocks'],
+  터: ['stead', 'A village'], 말: ['ton', 'A village'], 실: ['by', 'A village'], 뜸: ['ham', 'A village'],
+};
+const FIRSTS_EN = {
+  두물: ['Twin', 'where two streams meet'], 갯: ['Sea', 'by the sea'], 늪: ['Marsh', 'by a marsh'],
+  못: ['Pond', 'by a pond'], 버들: ['Willow', 'among willows by the water'], 모래: ['Sand', 'by sandbanks'],
+  솔: ['Pine', 'in the pines'], 숲: ['Wood', 'in the woods'], 너른: ['Broad', 'on a wide plain'],
+  윗: ['Upper', 'on high ground'], 아랫: ['Nether', 'on low ground'], 샘: ['Spring', 'by a spring'],
+  돌: ['Stone', 'among stones'], 바람: ['Windy', 'on a windy rise'], 안: ['Inner', 'deep in a valley'],
+  새: ['New', 'newly settled'],
+};
 
 export class Villages {
   constructor(world) {
@@ -120,11 +136,13 @@ export class Villages {
       if (name === '해골' || this.names.has(name)) continue;
       this.names.add(name);
       this.firstUsed[f] = (this.firstUsed[f] || 0) + 1;
-      const meaning = f === '너른' && e === '들' ? '너른 벌판의 들판 마을'.replace('너른 벌판의 들판', '넓디넓은 들판') : `${FIRSTS[f]} ${ENDINGS[e]}`;
-      return { name, meaning };
+      const meaning = f === '너른' && e === '들' ? '넓디넓은 들판 마을' : `${FIRSTS[f]} ${ENDINGS[e]}`;
+      const [fe, fm] = FIRSTS_EN[f], [ee, em] = ENDINGS_EN[e];
+      return { name, meaning, nameEn: fe + ee, meaningEn: `${em} ${fm}` };
     }
-    const name = '새' + fallbacks[this.nextId % 4] + ' ' + this.nextId;
-    return { name, meaning: '새로 생긴 마을' };
+    const end = fallbacks[this.nextId % 4];
+    return { name: '새' + end + ' ' + this.nextId, meaning: '새로 생긴 마을',
+      nameEn: 'New' + ENDINGS_EN[end][0] + ' ' + this.nextId, meaningEn: 'A newly settled village' };
   }
 
   // a village's own story, newest last; the first entry (its founding) is always kept
@@ -251,7 +269,7 @@ export class Villages {
       if (i < 0) break;
       const nm = this.nameFor(i % N, (i / N) | 0);
       const v = { id: this.nextId++, x: i % N, y: (i / N) | 0, pop: 12, cap: 0, founded: years, floods: 0, ruinSince: 0,
-        name: nm.name, meaning: nm.meaning, peak: 12, history: [] };
+        name: nm.name, meaning: nm.meaning, nameEn: nm.nameEn, meaningEn: nm.meaningEn, peak: 12, history: [] };
       this.note(v, 'found');
       this.list.push(v);
       this.events.push({ year: Math.floor(years) + 1, kind: 'found', id: v.id });
@@ -340,9 +358,9 @@ export class Villages {
       v.pop -= settlers;
       const nm = this.nameFor(i % N, (i / N) | 0);
       const c = { id: this.nextId++, x: i % N, y: (i / N) | 0, pop: settlers, cap: 0, founded: years, floods: 0, ruinSince: 0, from: v.id,
-        name: nm.name, meaning: nm.meaning, peak: settlers, history: [] };
-      this.note(c, 'found', { from: v.name, far });
-      this.note(v, 'child', { name: c.name, far });
+        name: nm.name, meaning: nm.meaning, nameEn: nm.nameEn, meaningEn: nm.meaningEn, peak: settlers, history: [] };
+      this.note(c, 'found', { from: v.name, fromEn: v.nameEn, far });
+      this.note(v, 'child', { name: c.name, nameEn: c.nameEn, far });
       born.push(c);
       this.list.push(c);
       this.events.push({ year: Math.floor(years) + 1, kind: 'found', id: c.id });

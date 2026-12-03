@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { peakHeight } from './sim.js';
+import { TEXT, storyLine, pickLang } from './i18n.js';
 
 const params = new URLSearchParams(location.search);
+let lang = pickLang(params);
+let T = TEXT[lang];
 // Phones get a coarser grid (about half the work per step); the map keeps the same shape.
 const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900;
 const N = +(params.get('n') || (phone ? 144 : 192));
@@ -480,7 +483,8 @@ function useSnapshot(m) {
   // snowline: lowest in mid-winter, highest in late summer
   const winter = 0.5 + 0.5 * Math.cos(2 * Math.PI * (m.phase - 0.875));
   naturalTerrainMat.uniforms.uSnow.value = 0.8 - 0.2 * winter;
-  ui.clock.textContent = m.alive ? `${m.year}년 · ${m.season} · 마을 ${m.alive}곳 ${m.people}명` : `${m.year}년 · ${m.season}`;
+  const season = T.seasons[Math.floor(m.phase * 4) % 4];
+  ui.clock.textContent = m.alive ? T.clockVillages(m.year, season, m.alive, m.people) : T.clock(m.year, season);
   const key = m.springs.join(';') + '|' + m.stones.join(';');
   if (key !== springsKey || m.terrain) { springsKey = key; rebuildSprings(m.springs, m.stones); }
   showTouches(m.touches);
@@ -499,7 +503,7 @@ worker.onmessage = (e) => {
   } else if (m.type === 'terrain') useTerrain(m.terrain);
   else if (m.type === 'perf') console.log(m.text);
   else if (m.type === 'nope') nope();
-  else if (m.type === 'progress') ui.clock.textContent = `${m.year}년까지 계산 중`;
+  else if (m.type === 'progress') ui.clock.textContent = T.computing(m.year);
   else if (m.type === 'snap') {
     if (pending) worker.postMessage({ type: 'want', b: pending.b }); // drop an undrawn picture
     pending = m;
@@ -561,35 +565,20 @@ pickRing.renderOrder = 4;
 pickRing.visible = false;
 scene.add(pickRing);
 
-// object particle: 을/를 after a word, depending on whether its last syllable ends in a consonant
-const eul = (w) => { const c = w.charCodeAt(w.length - 1) - 0xac00; return c >= 0 && c < 11172 && c % 28 ? '을' : '를'; };
-function storyLine(e) {
-  switch (e.kind) {
-    case 'found': return e.from ? (e.far ? `${e.from}에서 산 너머로 옮겨 와 세움` : `${e.from}에서 사람들이 와서 세움`) : '처음 사람들이 자리 잡음';
-    case 'child': return e.far ? `사람들이 산 너머로 떠나 ${e.name}${eul(e.name)} 세움` : `${e.name}${eul(e.name)} 세움`;
-    case 'flood': return `홍수로 ${e.lost}명을 잃음`;
-    case 'woodShort': return '땔감이 모자라기 시작함';
-    case 'woodOk': return '땔감 사정이 나아짐';
-    case 'riverGone': return '강이 멀어져 우물에 기댐';
-    case 'riverBack': return '강이 다시 가까워짐';
-    case 'ruin': return '사람들이 모두 떠남';
-    default: return e.kind;
-  }
-}
 function showStory(st) {
   if (!st) return;
   if (st.gone) { closeStory(); return; }
   const key = JSON.stringify(st);
   if (key === storyKey) return;
   storyKey = key;
-  storyEl.name.textContent = st.name;
-  storyEl.meaning.textContent = st.meaning ? `이름 풀이: ${st.meaning}` : '';
-  storyEl.now.textContent = st.ruin
-    ? `폐허 · ${st.ruin}년에 비었어요 · 가장 많을 때 ${st.peak}명`
-    : `${st.pop}명 · 가장 많을 때 ${st.peak}명 · 땅이 먹여 살릴 수 있는 수 ${st.cap}명`;
-  const wood = st.wood > 0.7 ? '넉넉함' : st.wood > 0.4 ? '빠듯함' : '모자람';
+  const en = lang === 'en';
+  storyEl.name.textContent = en ? st.nameEn : st.name;
+  const mean = en ? st.meaningEn : st.meaning;
+  storyEl.meaning.textContent = mean ? T.meaning(mean) : '';
+  storyEl.now.textContent = st.ruin ? T.ruinNow(st.ruin, st.peak) : T.now(st.pop, st.peak, st.cap);
+  const wood = T.woodLevels[st.wood > 0.7 ? 0 : st.wood > 0.4 ? 1 : 2];
   storyEl.facts.innerHTML = '';
-  for (const t of [`세운 해 ${st.founded}년`, st.water === 'river' ? '물: 강가' : '물: 우물에 기댐', `땔감: ${wood}`, `홍수 ${st.floods}번`]) {
+  for (const t of [T.founded(st.founded), st.water === 'river' ? T.river : T.well, T.wood(wood), T.floods(st.floods)]) {
     const span = document.createElement('span');
     span.textContent = t;
     storyEl.facts.append(span);
@@ -598,8 +587,8 @@ function showStory(st) {
   for (const e of [...st.history].reverse()) {
     const li = document.createElement('li');
     const b = document.createElement('b');
-    b.textContent = `${e.year}년`;
-    li.append(b, storyLine(e));
+    b.textContent = T.year(e.year);
+    li.append(b, storyLine(lang, e));
     storyEl.log.append(li);
   }
   pickRing.position.set(st.x - C, groundH[st.y * N + st.x] + 0.4, st.y - C);
@@ -645,9 +634,9 @@ function nope() { ui.touches.classList.remove('nope'); void ui.touches.offsetWid
 // ---- look: natural (default) or the original simulation style ----
 const looks = {
   natural: { terrain: naturalTerrainMat, water: naturalWaterMat, bg: null, slab: 0x7a6a55, day: 1,
-    road: { color: 0xb59e78, opacity: 0.75, blending: THREE.NormalBlending }, cloud: [0xffffff, 0.1], other: 'sim', label: '시뮬레이션' },
+    road: { color: 0xb59e78, opacity: 0.75, blending: THREE.NormalBlending }, cloud: [0xffffff, 0.1], other: 'sim', label: 'toSim' },
   sim: { terrain: terrainMat, water: waterMat, bg: new THREE.Color(0x040a18), slab: 0x0a1a3a, day: 0,
-    road: { color: 0xffa040, opacity: 0.28, blending: THREE.AdditiveBlending }, cloud: [0xdfeeff, 0.11], other: 'natural', label: '자연' },
+    road: { color: 0xffa040, opacity: 0.28, blending: THREE.AdditiveBlending }, cloud: [0xdfeeff, 0.11], other: 'natural', label: 'toNatural' },
 };
 let look = params.get('look') || localStorage.getItem('look') || 'natural';
 if (!looks[look]) look = 'natural';
@@ -671,10 +660,25 @@ function applyLook(name) {
   cloudLook = L.cloud;
   cloudGroup.children.forEach((m) => m.material.color.setHex(L.cloud[0]));
   document.body.dataset.look = name;
-  ui.look.textContent = L.label;
+  ui.look.textContent = T[L.label];
   try { localStorage.setItem('look', name); } catch {}
 }
 ui.look.onclick = () => applyLook(looks[look].other);
+
+// ---- language ----
+function applyLang(l) {
+  lang = l; T = TEXT[l];
+  document.documentElement.lang = l;
+  document.title = T.pageTitle;
+  document.querySelector('meta[name="description"]').content = T.description;
+  for (const el of document.querySelectorAll('[data-t]')) el.textContent = T[el.dataset.t];
+  for (const el of document.querySelectorAll('[data-t-title]')) el.title = T[el.dataset.tTitle];
+  for (const el of document.querySelectorAll('[data-t-label]')) el.setAttribute('aria-label', T[el.dataset.tLabel]);
+  ui.look.textContent = T[looks[look].label];
+  storyKey = '';                    // redraw an open story in the new language
+  try { localStorage.setItem('lang', l); } catch {}
+}
+document.getElementById('lang').onclick = () => applyLang(lang === 'ko' ? 'en' : 'ko');
 
 ui.fast.onclick = () => {
   ui.fast.classList.toggle('on');
@@ -770,6 +774,7 @@ function frameCamera() {
 
 frameCamera();
 applyLook(look);
+applyLang(lang);
 // ?zoom=1.5 moves the camera closer (posters); ?clean hides the buttons and text.
 if (params.has('zoom')) {
   const z = +params.get('zoom') || 1;
