@@ -228,8 +228,10 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       col = mix(col, lush, smoothstep(0.0, 1.0, vFert) * 0.7);
       // forest where the model has it: darker green, a little patchy, turning in autumn
       vec3 woods = forest * (0.9 + c0 * 0.16);
-      vec3 fall = mix(vec3(0.72, 0.52, 0.22), vec3(0.62, 0.30, 0.16), c0);
-      woods = mix(woods, fall, uAutumn * smoothstep(0.35, 0.65, c0 + nz * 0.3) * 0.75);
+      // autumn: broad patches of yellow and orange among the green, not every tree at once
+      float blot = vnoise(q * 0.35 + 11.0); // ("patch" is a reserved word in GLSL)
+      vec3 fall = mix(vec3(0.80, 0.66, 0.30), vec3(0.78, 0.45, 0.22), vnoise(q * 0.9 + 4.0));
+      woods = mix(woods, fall, uAutumn * smoothstep(0.45, 0.75, blot) * 0.55);
       // groves: thin cover reads as meadow with scattered trees, dense cover as woods
       col = mix(col, woods, smoothstep(0.35, 0.85, vTree + (nz - 0.5) * 0.35));
       float rk = smoothstep(0.3, 0.5, slope + (nz - 0.5) * 0.15);
