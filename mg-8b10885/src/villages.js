@@ -379,6 +379,7 @@ export class Villages {
     // a flood takes a fifth of the people; a village counts at most one flood a year
     if (this.hit.has(v.id) && !(years - (v.lastFlood ?? -9) < 1)) {
       v.lastFlood = years;
+      (v.floodYears ||= []).push(years);
       const lost = Math.round(v.pop * 0.2);
       v.pop *= 0.8;
       v.floods++;
@@ -398,12 +399,64 @@ export class Villages {
     const water = !v.water ? (acc < 0.45 ? 'well' : 'river') : v.water === 'river' ? (acc < 0.25 ? 'well' : 'river') : (acc > 0.65 ? 'river' : 'well');
     if (v.water && v.water !== water) this.note(v, water === 'well' ? 'riverGone' : 'riverBack');
     v.water = water;
+    this.build(v, years);
     if (v.pop < 2) {
       v.ruinSince = years;
       v.pop = 0;
       this.events.push({ year: Math.floor(years) + 1, kind: 'ruin', id: v.id });
       this.note(v, 'ruin');
     }
+  }
+
+  // Works a village builds for itself.
+  //   levee: after two or more floods in 25 years, an earth bank along the river on its side
+  //   weir:  after eight years on wells (or in a dry spell with poor water), a dam on a stream
+  //          4-12 cells away; the pond behind it is water close at hand
+  build(v, years) {
+    const w = this.w, { N, QY, WY } = w, k = this.k;
+    if (v.pop < 30) return;
+    const recent = (v.floodYears || []).filter((y) => years - y < 25).length;
+    if (!v.levee && recent >= 2) {
+      const R = (3 + Math.sqrt(v.pop) * 0.3) * k, r = Math.ceil(R);
+      const cells = [];
+      for (let y = v.y - r; y <= v.y + r; y++) for (let x = v.x - r; x <= v.x + r; x++) {
+        if (x < 2 || y < 2 || x > N - 3 || y > N - 3) continue;
+        const i = y * N + x, d = Math.hypot(x - v.x, y - v.y);
+        if (d > R || QY[i] > 0.004 || WY[i] > 0.005 || w.works[i]) continue;
+        // a bank cell: dry, next to the river, and on the village's side of it
+        for (const j of [i - 1, i + 1, i - N, i + N]) {
+          if (QY[j] < 0.01 && WY[j] < 0.01) continue;
+          const jx = j % N, jy = (j / N) | 0;
+          if (Math.hypot(jx - v.x, jy - v.y) > d) { cells.push(i); break; }
+        }
+      }
+      if (cells.length >= 3) { w.raiseLevee(cells); v.levee = years; this.note(v, 'levee'); }
+      else v.levee = -1; // no river close enough to bank
+    }
+    const dry = (v.water === 'well' && years - (v.wellSince ?? years) > 8) || (w.clim.wet < 0.8 && (v.acc ?? 1) < 0.5);
+    if (v.water !== 'well') v.wellSince = undefined; else v.wellSince ??= years;
+    if (dry && !(v.weir > 0) && !(v.weir < 0 && years + v.weir < 20)) {
+      // the best stream within reach: enough flow, a little above the village, narrow enough
+      let tries = 0;
+      for (; tries < 40; tries++) {
+        const a = w.rand() * Math.PI * 2, rr = (4 + w.rand() * 8) * k;
+        const x = Math.round(v.x + Math.cos(a) * rr), y = Math.round(v.y + Math.sin(a) * rr);
+        if (x < 3 || y < 3 || x > N - 4 || y > N - 4) continue;
+        const i = y * N + x;
+        if (QY[i] < 0.006 || QY[i] > 0.2 || WY[i] > 0.05 || w.works[i]) continue;
+        if (w.H[i] < w.H[v.y * N + v.x]) continue;     // upstream of the village, not below it
+        const dam = w.buildDam(x, y, v.id);
+        if (dam) { v.weir = years; this.note(v, 'weir'); break; }
+      }
+      if (tries === 40) v.weir = -years; // nowhere to dam for now; try again in 20 years
+    }
+  }
+
+  // called by the World when a dam gives way
+  damBroke(d) {
+    const v = this.list.find((u) => u.id === d.by);
+    if (v) { this.note(v, 'damBreak'); v.weir = -(d.broken); }
+    this.events.push({ year: Math.floor(d.broken) + 1, kind: 'damBreak', id: d.by });
   }
 
   // A village near its limit sends a group off to found a new one nearby.

@@ -231,6 +231,8 @@ export class World {
     this.D = new Float32Array(n);   // soil thickness on top of the bedrock
     this.F = new Float32Array(n);   // fresh silt left by floods (fertile ground, fades over years)
     this.T = new Float32Array(n);   // forest (trees) cover, 0 (open ground) to 1 (closed forest)
+    this.works = new Float32Array(n); // built by villages: 1 earth levee, 2 stone dam (for drawing)
+    this.dams = [];                   // { cells, orig, crest, x, y, by, built, broken }
     this.TK = new Float32Array(n);  // how much forest each cell could hold (scratch)
     this.W = new Float32Array(n);   // water depth
     this.GW = new Float32Array(n);  // water soaked into the soil (groundwater; wells will draw on it)
@@ -458,6 +460,7 @@ export class World {
     }
     if (this.steps % 4 === 2) this.groundwater(dt * 4);
     if (this.steps % 4 === 3) this.records(dt * 4);
+    if (this.steps % 10 === 5 && this.dams.length) this.checkDams(dt * 10);
     if (this.erosion && this.steps % 4 === 1) this.banks(dt * 4);
     this.villages.watch();
     this.villages.tick();
@@ -552,6 +555,61 @@ export class World {
     }
     S.set(S2);
     if (changed) this.terrainDirty = true;
+  }
+
+  // ---- works built by villages ----
+  // An earth levee along a bank: the cells rise about 4 m (as soil, so a river can wear it away).
+  raiseLevee(cells) {
+    const h = 0.11 * this.k;
+    for (const i of cells) { this.H[i] += h; this.D[i] += h; this.works[i] = 1; }
+    this.terrainDirty = true;
+  }
+
+  // A weir across a stream at (x, y), square to the flow, about 6 m above the stream bed and
+  // reaching out until it meets ground as high as its crest. Returns the dam, or null.
+  buildDam(x, y, by) {
+    const { N, H, U, V } = this;
+    const i0 = y * N + x;
+    let fx = U[i0], fy = V[i0];
+    const fl = Math.hypot(fx, fy);
+    if (fl < 1e-3) {                       // no flow right now: use the downhill direction
+      fx = H[i0 - 1] - H[i0 + 1]; fy = H[i0 - N] - H[i0 + N];
+    }
+    const l = Math.hypot(fx, fy) || 1;
+    const ax = -fy / l, ay = fx / l;        // across the flow
+    const crest = H[i0] + 0.17 * this.k;
+    const cells = [i0];
+    for (const side of [-1, 1]) {
+      for (let t = 1; t <= 6 * Math.max(1, this.k); t++) {
+        const cx = Math.round(x + ax * t * side), cy = Math.round(y + ay * t * side);
+        if (cx < 1 || cy < 1 || cx > N - 2 || cy > N - 2) return null;
+        const i = cy * N + cx;
+        if (H[i] >= crest) break;          // reached the valley side
+        if (!cells.includes(i)) cells.push(i);
+        if (t === Math.round(6 * Math.max(1, this.k))) return null; // valley too wide for a weir
+      }
+    }
+    const dam = { cells, orig: cells.map((i) => H[i]), crest, x, y, by, built: this.time / YEAR, broken: 0 };
+    for (const i of cells) { H[i] = crest; this.works[i] = 2; }
+    this.dams.push(dam);
+    this.terrainDirty = true;
+    return dam;
+  }
+
+  // A dam that the water flows over may give way; then the lake behind it rushes out.
+  checkDams(dt) {
+    const { H, W } = this;
+    for (const d of this.dams) {
+      if (d.broken) continue;
+      let over = 0;
+      for (const i of d.cells) over = Math.max(over, H[i] + W[i] - d.crest);
+      if (over > 0.03 * this.k && this.rand() < dt * 0.15) {
+        d.cells.forEach((i, j) => { H[i] = d.orig[j]; this.works[i] = 0; });
+        d.broken = this.time / YEAR;
+        this.terrainDirty = true;
+        this.villages.damBroke(d);
+      }
+    }
   }
 
   // ---- forest ----

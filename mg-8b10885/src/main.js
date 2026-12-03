@@ -58,10 +58,10 @@ function gridTexture() {
   t.needsUpdate = true;
   return t;
 }
-const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture() };
+const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture() };
 function setGrid(t, data) { t.image.data.set(data); t.needsUpdate = true; }
 const gridUniforms = {
-  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field },
+  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works },
   tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd },
   uN: { value: N }, uC: { value: C }, uTop: { value: TOP }, uDetail: { value: 0.35 * N / 192 },
 };
@@ -72,7 +72,7 @@ const NOISE = `
     return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
   }`;
 const GRID = NOISE + `
-  uniform sampler2D tH, tSoil, tFert, tTree, tField, tDep, tVis, tSpd;
+  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tDep, tVis, tSpd;
   uniform float uN, uC, uTop, uDetail;
   float fetchG(sampler2D t, ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(int(uN) - 1)), 0).r; }
   float lin(sampler2D t, vec2 g) {
@@ -111,10 +111,11 @@ const GRID = NOISE + `
   }`;
 // Both looks share these vertex shaders; only the colouring differs.
 const TERRAIN_VS = GRID + `
-  varying float vH, vSoil, vFert, vTree, vWet, vField, vDist; varying vec3 vN; varying vec2 vXZ;
+  varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vDist; varying vec3 vN; varying vec2 vXZ;
   void main() {
     vec2 g = position.xz + uC;
     vTree = lin(tTree, g);
+    vWorks = lin(tWorks, g);
     vField = lin(tField, g);
     vWet = lin(tVis, g);
     float soil, fert;
@@ -154,13 +155,15 @@ const terrainMat = new THREE.ShaderMaterial({
   vertexShader: TERRAIN_VS,
   fragmentShader: `
     uniform float uMaxH, uContour; uniform vec3 uLight;
-    varying float vH, vSoil, vFert, vTree; varying vec3 vN;
+    varying float vH, vSoil, vFert, vTree, vWorks; varying vec3 vN;
     void main() {
       float t = clamp(vH / uMaxH, 0.0, 1.0);
       vec3 low = vec3(0.03, 0.07, 0.18), mid = vec3(0.09, 0.27, 0.58), high = vec3(0.72, 0.83, 0.98);
       vec3 col = t < 0.6 ? mix(low, mid, t / 0.6) : mix(mid, high, pow((t - 0.6) / 0.4, 1.3));
       // forest is a deeper, greener shade; cleared land stays the plain map blue
       col = mix(col, col * vec3(0.55, 0.85, 0.75), vTree * 0.6);
+      // levees and weirs as bright lines on the map
+      col = mix(col, vec3(1.0, 0.78, 0.45), smoothstep(0.3, 0.8, vWorks) * 0.7);
       // Bare rock is a paler slate; fresh flood silt (fertile ground) leans teal.
       float rock = 1.0 - smoothstep(0.01, 0.06, vSoil);
       col = mix(col, vec3(0.42, 0.50, 0.66) * (0.5 + t), rock * 0.45);
@@ -212,7 +215,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
     uniform float uMaxH, uSnow, uScale; uniform vec3 uLight, uSky; uniform vec2 uFog;
-    varying float vH, vSoil, vFert, vTree, vWet, vField, vDist; varying vec3 vN; varying vec2 vXZ;
+    varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
       vec3 n = normalize(vN);
       float t = clamp(vH / uMaxH, 0.0, 1.0);
@@ -261,6 +264,11 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       col = mix(col, rock * (0.88 + nz * 0.24), rk);
       float sn = smoothstep(uSnow, uSnow + 0.05, t + (nz - 0.5) * 0.08) * (1.0 - smoothstep(0.42, 0.62, slope));
       col = mix(col, snow, sn);
+      // works built by villages: an earth levee (1) is a pale grassy bank, a weir (2) grey stone
+      float lev = smoothstep(0.3, 0.8, vWorks) * (1.0 - smoothstep(1.2, 1.6, vWorks));
+      float dam = smoothstep(1.3, 1.8, vWorks);
+      col = mix(col, vec3(0.70, 0.72, 0.50), lev * 0.75);
+      col = mix(col, vec3(0.62, 0.61, 0.58), dam * 0.9);
       // ground along the water is damp: darker and a little greener, so the shore blends in
       col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.02, 0.2, vWet));
       float d = max(dot(n, uLight), 0.0);
@@ -434,6 +442,12 @@ bodies.frustumCulled = roofs.frustumCulled = false;
 const houseGroup = new THREE.Group();
 houseGroup.add(bodies, roofs);
 scene.add(houseGroup);
+// bridges where a road crosses a stream: a plank deck from bank to bank
+const bridgeGeo = new THREE.BoxGeometry(1, 0.1, 1).translate(0, -0.05, 0);
+const bridges = new THREE.InstancedMesh(bridgeGeo, new THREE.MeshLambertMaterial({ color: 0x8a6d4c }), 400);
+bridges.count = 0;
+bridges.frustumCulled = false;
+scene.add(bridges);
 const ROOF_STYLES = [
   [0.70, 0.31, 0.22], // tiles
   [0.42, 0.45, 0.50], // slate
@@ -598,7 +612,7 @@ function drawVillages(list) {
   drawFields(list.filter((v) => !v[4]));
   // roads: each living village to its nearest living neighbour within reach, draped on the ground
   const alive = list.filter((v) => !v[4]);
-  const seg = [], done = new Set();
+  const seg = [], done = new Set(), bridgeList = [];
   for (const v of alive) {
     let best = null, bd = 30 * k;
     for (const u of alive) {
@@ -620,14 +634,34 @@ function drawVillages(list) {
       if (run > longest) longest = run;
     }
     if (longest > 2 * Math.max(1, k * 1.4)) continue;
-    let px = v[1], py = v[2];
+    // draw the road on dry ground; where it crosses water, a bridge from the last dry point to
+    // the next one, level with the higher bank
+    let px = v[1], py = v[2], dryX = px, dryY = py, inWater = false;
     for (let t = 1; t <= steps; t++) {
       const nx = v[1] + (best[1] - v[1]) * t / steps, ny = v[2] + (best[2] - v[2]) * t / steps;
-      seg.push(px - c, ground(px, py) + 0.25, py - c, nx - c, ground(nx, ny) + 0.25, ny - c);
+      const w = wet(nx, ny);
+      if (!w && !inWater) seg.push(px - c, ground(px, py) + 0.25, py - c, nx - c, ground(nx, ny) + 0.25, ny - c);
+      if (w && !inWater) { inWater = true; dryX = px; dryY = py; }
+      if (!w && inWater) {
+        inWater = false;
+        if (bridgeList.length < 400) bridgeList.push([dryX, dryY, nx, ny]);
+      }
       px = nx; py = ny;
     }
   }
   roads.geometry.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+  const bm = new THREE.Matrix4(), bq = new THREE.Quaternion(), bp = new THREE.Vector3(), bs = new THREE.Vector3(), yAxis = new THREE.Vector3(0, 1, 0);
+  bridges.count = 0;
+  for (const [x0, y0, x1, y1] of bridgeList) {
+    const len = Math.hypot(x1 - x0, y1 - y0);
+    const top = Math.max(ground(x0, y0), ground(x1, y1)) + 0.25;
+    bq.setFromAxisAngle(yAxis, -Math.atan2(y1 - y0, x1 - x0));
+    bp.set((x0 + x1) / 2 - c, top, (y0 + y1) / 2 - c);
+    bs.set(len + 0.4 * k, 1, 0.55 * k);
+    bm.compose(bp, bq, bs);
+    bridges.setMatrixAt(bridges.count++, bm);
+  }
+  bridges.instanceMatrix.needsUpdate = true;
 }
 
 // ---- simulation worker ----
@@ -638,7 +672,7 @@ let springsKey = '';
 
 function useTerrain(t) {
   groundH = t.H;
-  setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T);
+  setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T); setGrid(tex.works, t.works);
 }
 
 function useSnapshot(m) {

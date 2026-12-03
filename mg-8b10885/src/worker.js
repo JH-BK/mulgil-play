@@ -156,7 +156,7 @@ function storyOf(id) {
 }
 
 function terrain() {
-  return { H: world.H.slice(), D: world.D.slice(), F: world.F.slice(), T: world.T.slice() };
+  return { H: world.H.slice(), D: world.D.slice(), F: world.F.slice(), T: world.T.slice(), works: world.works.slice() };
 }
 
 function loop() {
