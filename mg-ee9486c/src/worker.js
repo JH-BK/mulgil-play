@@ -63,7 +63,7 @@ const TAU_W = 3;          // depth averaged over about five weeks: floods still 
 const REF_CELL = 1500 / 42; // metres in a cell of the reference grid (the highest peak is ~1,500 m)
 const EDGE = 0.07;        // the drawn shore: where the smoothly interpolated value crosses this
 let slowQ = null, slowW = null, slowFx = null, slowFy = null, line = null, lastTime = 0;
-let mark = null, down = null, up = null, posX = null, posY = null, touched = null, keep = null, lone = null;
+let mark = null, down = null, up = null, posX = null, posY = null, touched = null, keep = null, lone = null, qRaw = null, qSm = null;
 const nodes = [];
 // weights along a river chain, for 0..4 cells away (a Gaussian about two cells wide)
 const SMOOTH = [1, 0.88, 0.61, 0.32, 0.14];
@@ -95,7 +95,8 @@ function prepare(b) {
     slowQ = new Float32Array(n); m = new Float32Array(n); tmp = new Float32Array(n); blur = new Float32Array(n);
     slowFx = new Float32Array(n); slowFy = new Float32Array(n); line = new Float32Array(n);
     mark = new Uint8Array(n); down = new Int32Array(n); up = new Int32Array(n); posX = new Float32Array(n); posY = new Float32Array(n);
-    touched = new Uint8Array(n); keep = new Uint8Array(n); lone = new Uint8Array(n); nodes.length = 0;
+    touched = new Uint8Array(n); keep = new Uint8Array(n); lone = new Uint8Array(n); qRaw = new Float32Array(n); qSm = new Float32Array(n);
+    nodes.length = 0;
     slowW = Float32Array.from(W);
     lastTime = world.time;
   }
@@ -174,13 +175,36 @@ function prepare(b) {
     const i = nodes[h], d = down[i];
     if (d >= 0 && (up[d] < 0 || slowQ[i] > slowQ[up[d]])) up[d] = i;
   }
+  // the river's whole discharge at each point: its flow summed across the channel (the cells to
+  // either side while the flow keeps falling off), so a river spread over three cells is as wide
+  // as its total flow calls for (channel width goes with the square root of discharge: Leopold and
+  // Maddock 1953)
+  for (let h = 0; h < nodes.length; h++) {
+    const i = nodes[h], qi = slowQ[i];
+    let sum = qi;
+    const fx = slowFx[i], fy = slowFy[i], fl = Math.sqrt(fx * fx + fy * fy);
+    if (fl > 1e-9) {
+      const px = Math.round(-fy / fl), py = Math.round(fx / fl), step = py * N + px;
+      for (const sgn of [1, -1]) {
+        let prev = qi;
+        for (let t = 1, j = i; t <= 4; t++) {
+          j += sgn * step;
+          if (j < 0 || j >= n) break;
+          const qj = slowQ[j];
+          if (qj > prev || qj < 0.25 * qi) break;
+          sum += qj; prev = qj;
+        }
+      }
+    }
+    qRaw[i] = sum * ik;  // in reference-grid cells across
+  }
   // d. each point moved to the weighted average of the chain four cells up and down it (so steps
   //    along the grid become curves), then a little to the side by a fixed noise (so long straight
   //    runs wander gently, as real streams do)
   const amp = 10 * k / REF_CELL, freq = REF_CELL / (180 * k);   // 10 m to the side, every ~180 m
   for (let h = 0; h < nodes.length; h++) {
     const i = nodes[h];
-    let sx = (i % N) * SMOOTH[0], sy = ((i / N) | 0) * SMOOTH[0], sw = SMOOTH[0];
+    let sx = (i % N) * SMOOTH[0], sy = ((i / N) | 0) * SMOOTH[0], sw = SMOOTH[0], sq = qRaw[i] * SMOOTH[0];
     let ax = i % N, ay = (i / N) | 0, bx = ax, by = ay;
     let span = 0; // how long the chain is around this point (up to MIN_RUN cells each way)
     for (let t = 1, j = i; t < MIN_RUN; t++) {
@@ -188,17 +212,17 @@ function prepare(b) {
       span++;
       if (t >= SMOOTH.length) continue;
       const jx = j % N, jy = (j / N) | 0;
-      sx += jx * SMOOTH[t]; sy += jy * SMOOTH[t]; sw += SMOOTH[t]; bx = jx; by = jy;
+      sx += jx * SMOOTH[t]; sy += jy * SMOOTH[t]; sw += SMOOTH[t]; sq += qRaw[j] * SMOOTH[t]; bx = jx; by = jy;
     }
     for (let t = 1, j = i; t < MIN_RUN; t++) {
       j = up[j]; if (j < 0) break;
       span++;
       if (t >= SMOOTH.length) continue;
       const jx = j % N, jy = (j / N) | 0;
-      sx += jx * SMOOTH[t]; sy += jy * SMOOTH[t]; sw += SMOOTH[t]; ax = jx; ay = jy;
+      sx += jx * SMOOTH[t]; sy += jy * SMOOTH[t]; sw += SMOOTH[t]; sq += qRaw[j] * SMOOTH[t]; ax = jx; ay = jy;
     }
     keep[i] = span >= MIN_RUN ? 1 : 0;
-    sx /= sw; sy /= sw;
+    sx /= sw; sy /= sw; qSm[i] = sq / sw;
     const tx = bx - ax, ty = by - ay, tl = Math.sqrt(tx * tx + ty * ty);
     if (tl > 0) {
       const off = amp * (2 * valueNoise(sx * freq, sy * freq) - 1);
@@ -218,8 +242,8 @@ function prepare(b) {
     if (!keep[i]) continue;                                // a short trickle that soon spreads out
     line[i] = Math.max(line[i], 0.1);                      // for houses, roads and the water level
     if (d < 0) continue;
-    const width = Math.max(8, 32 * Math.sqrt(slowQ[i]));  // metres
-    const hw = Math.min(0.85, 0.5 * width * k / REF_CELL);
+    const width = Math.max(8, 32 * Math.sqrt(qSm[i]));   // metres
+    const hw = Math.min(1.2, 0.5 * width * k / REF_CELL);
     const x0 = posX[i], y0 = posY[i], x1 = posX[d], y1 = posY[d];
     const sx = x1 - x0, sy = y1 - y0, len = Math.sqrt(sx * sx + sy * sy);
     if (len < 1e-6) continue;

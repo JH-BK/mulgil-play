@@ -5,6 +5,8 @@ export const TEXT = {
     title: '이름 미정', pageTitle: '이름 미정',
     description: '산맥 위에 물이 흐르고 마을이 자라는 시뮬레이션',
     hint: '도구를 고르고 땅을 톡 · 마을을 누르면 마을 이야기',
+    // the model runs fast on purpose; said once, under the hint (see README, 실제와의 비교)
+    speedNote: '빨리 감은 모형이에요: 땅과 강은 실제보다 수십 배, 마을은 열 배쯤 빨리 변해요',
     stone: '돌', rain: '비', tree: '나무', spring: '샘',
     fast: '빠르게', regen: '새 지형', toSim: '시뮬레이션', toNatural: '자연', lang: 'EN',
     touches: '손길: 10년에 하나씩 차올라요', close: '닫기',
@@ -24,6 +26,7 @@ export const TEXT = {
     title: 'Untitled', pageTitle: 'Untitled',
     description: 'Water runs down a mountain range and villages grow along it',
     hint: 'Pick a tool and tap the ground · tap a village for its story',
+    speedNote: 'A fast-forwarded model: land and rivers change tens of times faster than real ones, villages about ten times',
     stone: 'Stone', rain: 'Rain', tree: 'Tree', spring: 'Spring',
     fast: 'Faster', regen: 'New land', toSim: 'Simulation', toNatural: 'Natural', lang: '한',
     touches: 'Touches: one comes back every 10 years', close: 'Close',

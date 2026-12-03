@@ -20,6 +20,7 @@
   #hint { position: fixed; top: max(48px, calc(env(safe-area-inset-top) + 34px)); left: 18px; right: 18px;
     font-size: 13px; color: #8fb6e6; pointer-events: none; transition: opacity 0.8s; }
   #hint.gone { opacity: 0; }
+  #hint .note { font-size: 11px; opacity: 0.75; }
   #bar { position: fixed; left: 0; right: 0; bottom: max(14px, env(safe-area-inset-bottom));
     display: flex; gap: 8px; justify-content: center; padding: 0 12px; }
   #bar button { flex: 0 1 92px; padding: 10px 0; border-radius: 22px; border: 1px solid #2c4f86;
@@ -68,14 +69,14 @@
   body.clean #title, body.clean #hint, body.clean #bar, body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-fbe6832/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-fbe6832/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-ee9486c/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-ee9486c/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
 <div id="stage"></div>
 <div id="title" data-t="title">이름 미정</div>
 <div id="clock"></div>
-<div id="hint" data-t="hint">도구를 고르고 땅을 톡 · 마을을 누르면 마을 이야기</div>
+<div id="hint"><span data-t="hint">도구를 고르고 땅을 톡 · 마을을 누르면 마을 이야기</span><br><span class="note" data-t="speedNote">빨리 감은 모형이에요: 땅과 강은 실제보다 수십 배, 마을은 열 배쯤 빨리 변해요</span></div>
 <div id="story" hidden>
   <button id="storyClose" aria-label="닫기" data-t-label="close">×</button>
   <div id="storyName"></div>
@@ -97,6 +98,6 @@
   <button id="regen" data-t="regen">새 지형</button>
   <button id="lang" class="small" data-t="lang">EN</button>
 </div>
-<script type="module" src="./mg-fbe6832/src/main.js"></script>
+<script type="module" src="./mg-ee9486c/src/main.js"></script>
 </body>
 </html>
