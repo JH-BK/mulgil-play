@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>이름 미정</title>
 <meta name="description" content="산맥 위에 샘을 놓으면 물이 골짜기를 따라 흐르는 시뮬레이션">
-<meta name="theme-color" content="#040a18">
+<meta name="theme-color" content="#b8d3e3">
 <style>
   html, body { margin: 0; height: 100%; background: #040a18; overflow: hidden; touch-action: none;
     font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; color: #cfe6ff; }
@@ -24,10 +24,17 @@
     -webkit-tap-highlight-color: transparent; }
   #bar button.on { background: rgba(60, 140, 230, 0.35); border-color: #7cc4ff; color: #eaf6ff; }
   #bar button:active { transform: scale(0.96); }
+  /* natural look: light sky behind a transparent canvas, dark text */
+  body[data-look="natural"] { background: linear-gradient(#b8d3e3 0%, #dce9ef 55%, #eef0ea 100%); color: #26402f; }
+  body[data-look="natural"] #title { color: #1f3a2a; }
+  body[data-look="natural"] #hint { color: #3f5d4b; }
+  body[data-look="natural"] #clock { color: #2c4a3a; }
+  body[data-look="natural"] #bar button { background: rgba(255, 255, 255, 0.72); border-color: #a9c0ab; color: #2d4a38; }
+  body[data-look="natural"] #bar button.on { background: rgba(140, 185, 130, 0.45); border-color: #6f9a6c; color: #1d3326; }
   body.clean #title, body.clean #hint, body.clean #bar, body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-802ec88/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-802ec88/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-be33709/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-be33709/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
@@ -36,9 +43,10 @@
 <div id="clock"></div>
 <div id="hint">땅을 톡 누르면 샘이 생겨요 · 샘을 다시 누르면 사라져요 · 끌어서 돌리기</div>
 <div id="bar">
+  <button id="look">시뮬레이션</button>
   <button id="fast">빠르게</button>
   <button id="regen">새 지형</button>
 </div>
-<script type="module" src="./mg-802ec88/src/main.js"></script>
+<script type="module" src="./mg-be33709/src/main.js"></script>
 </body>
 </html>

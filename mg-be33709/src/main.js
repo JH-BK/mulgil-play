@@ -10,7 +10,7 @@ const TOP = peakHeight(N);
 let seed = +(params.get('seed') || Math.floor(Math.random() * 1e6));
 
 const dpr = Math.min(devicePixelRatio, phone ? 1.5 : 2);
-const renderer = new THREE.WebGLRenderer({ antialias: dpr < 2, preserveDrawingBuffer: params.has('shot') });
+const renderer = new THREE.WebGLRenderer({ antialias: dpr < 2, alpha: true, preserveDrawingBuffer: params.has('shot') });
 renderer.setPixelRatio(dpr);
 document.getElementById('stage').appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -63,7 +63,7 @@ const terrainMat = new THREE.ShaderMaterial({
       vec3 low = vec3(0.03, 0.07, 0.18), mid = vec3(0.09, 0.27, 0.58), high = vec3(0.72, 0.83, 0.98);
       vec3 col = t < 0.6 ? mix(low, mid, t / 0.6) : mix(mid, high, pow((t - 0.6) / 0.4, 1.3));
       // Bare rock is a paler slate; fresh flood silt (fertile ground) leans teal.
-      float rock = 1.0 - smoothstep(0.05, 0.6, vSoil);
+      float rock = 1.0 - smoothstep(0.01, 0.06, vSoil);
       col = mix(col, vec3(0.42, 0.50, 0.66) * (0.5 + t), rock * 0.45);
       col = mix(col, vec3(0.10, 0.52, 0.55), smoothstep(0.0, 1.5, vFert) * 0.6);
       float d = max(dot(normalize(vN), uLight), 0.0);
@@ -103,6 +103,93 @@ const waterMat = new THREE.ShaderMaterial({
       float fres = pow(1.0 - max(dot(n, vView), 0.0), 3.0);
       col += spec * 0.8 + fres * 0.25;
       gl_FragColor = vec4(col, 0.55 + 0.4 * max(depth, fast));
+    }`,
+});
+
+// ---- natural look ----
+// A simplified realistic landscape, all worked out from the data on the fly: meadow on low gentle
+// ground, forest higher up, alpine grass, grey rock on steep slopes and where the soil is thin,
+// snow above a snowline that drops in winter, lusher green on fresh flood silt, a light haze with
+// distance. A little value noise breaks up flat colour.
+const NOISE = `
+  float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+  }`;
+const SKY = new THREE.Color(0xdce9ef);
+const naturalTerrainMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
+    uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N },
+  },
+  vertexShader: `
+    attribute float aSoil; attribute float aFert;
+    varying float vH, vSoil, vFert, vDist; varying vec3 vN; varying vec2 vXZ;
+    void main() {
+      vH = position.y; vN = normal; vSoil = aSoil; vFert = aFert; vXZ = position.xz;
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vDist = length(mv.xyz);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: NOISE + `
+    uniform float uMaxH, uSnow, uScale; uniform vec3 uLight, uSky; uniform vec2 uFog;
+    varying float vH, vSoil, vFert, vDist; varying vec3 vN; varying vec2 vXZ;
+    void main() {
+      vec3 n = normalize(vN);
+      float t = clamp(vH / uMaxH, 0.0, 1.0);
+      float slope = 1.0 - n.y;                       // 0 flat, ~0.3 at 45 degrees
+      vec2 q = vXZ * uScale;
+      float nz = vnoise(q * 0.12) * 0.6 + vnoise(q * 0.5) * 0.4;
+      vec3 meadow = vec3(0.70, 0.80, 0.50), lush = vec3(0.50, 0.72, 0.36);
+      vec3 forest = vec3(0.40, 0.58, 0.34), alpine = vec3(0.63, 0.66, 0.52);
+      vec3 rock = vec3(0.60, 0.57, 0.52), snow = vec3(0.97, 0.98, 1.0);
+      vec3 col = mix(meadow, forest, smoothstep(0.1, 0.38, t + (nz - 0.5) * 0.12));
+      col = mix(col, alpine, smoothstep(0.52, 0.72, t + (nz - 0.5) * 0.08));
+      col = mix(col, lush, smoothstep(0.0, 1.0, vFert) * 0.7);
+      float rk = smoothstep(0.3, 0.5, slope + (nz - 0.5) * 0.15);
+      rk = max(rk, (1.0 - smoothstep(0.012, 0.04, vSoil)) * 0.85);
+      rk = max(rk, smoothstep(0.7, 0.92, t) * 0.6);
+      col = mix(col, rock * (0.88 + nz * 0.24), rk);
+      float sn = smoothstep(uSnow, uSnow + 0.05, t + (nz - 0.5) * 0.08) * (1.0 - smoothstep(0.42, 0.62, slope));
+      col = mix(col, snow, sn);
+      float d = max(dot(n, uLight), 0.0);
+      vec3 lit = col * (0.58 + 0.55 * d) + vec3(0.03, 0.05, 0.08) * n.y;
+      lit *= 0.95 + nz * 0.1;
+      float haze = smoothstep(uFog.x, uFog.y, vDist);
+      gl_FragColor = vec4(mix(lit, uSky, haze * 0.55), 1.0);
+    }`,
+});
+const naturalWaterMat = new THREE.ShaderMaterial({
+  transparent: true,
+  uniforms: { uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) } },
+  vertexShader: `
+    attribute float aW; attribute float aS;
+    varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
+    void main() {
+      vW = aW; vS = aS; vN = normal; vPos = position;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vView = normalize(cameraPosition - wp.xyz);
+      vec4 mv = viewMatrix * wp;
+      vDist = length(mv.xyz);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    uniform vec3 uLight, uSky; uniform float uTime; uniform vec2 uFog;
+    varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
+    void main() {
+      if (vW < 0.07) discard;
+      vec3 n = normalize(vN);
+      float depth = smoothstep(0.07, 0.7, vW);
+      float fast = clamp(vS / 9.0, 0.0, 1.0);
+      vec3 col = mix(vec3(0.42, 0.66, 0.74), vec3(0.17, 0.40, 0.58), depth);
+      float ripple = 0.5 + 0.5 * sin(vPos.x * 1.7 + vPos.z * 1.3 - uTime * (2.0 + 6.0 * fast));
+      col = mix(col, vec3(0.86, 0.93, 0.95), fast * 0.35 * ripple);
+      float spec = pow(max(dot(reflect(-uLight, n), vView), 0.0), 60.0);
+      float fres = pow(1.0 - max(dot(n, vView), 0.0), 3.0);
+      col = mix(col, uSky, fres * 0.35) + spec * 0.5;
+      float haze = smoothstep(uFog.x, uFog.y, vDist);
+      gl_FragColor = vec4(mix(col, uSky, haze * 0.55), 0.85);
     }`,
 });
 
@@ -148,7 +235,7 @@ function drawClouds(cs) {
   const c = (N - 1) / 2;
   while (cloudGroup.children.length < cs.length) {
     cloudGroup.add(new THREE.Mesh(cloudGeo, new THREE.MeshBasicMaterial({
-      map: cloudTex, transparent: true, depthWrite: false, color: 0xdfeeff })));
+      map: cloudTex, transparent: true, depthWrite: false, color: 0xffffff })));
   }
   cloudGroup.children.forEach((m, k) => {
     const cl = cs[k];
@@ -159,7 +246,8 @@ function drawClouds(cs) {
     m.scale.setScalar(r * 1.25);
     // fade in and out at the map edge so clouds do not pop
     const edge = Math.min(x, y, N - x, N - y);
-    m.material.opacity = 0.11 * Math.min(1, power) * Math.max(0, Math.min(1, (edge + r) / r));
+    m.material.color.setHex(cloudLook[0]);
+    m.material.opacity = cloudLook[1] * Math.min(1, power) * Math.max(0, Math.min(1, (edge + r) / r));
   });
 }
 
@@ -168,22 +256,32 @@ function drawClouds(cs) {
 // centre; roads are faint lines to the nearest neighbouring village. Ruins are a few dim grey dots.
 const lightMat = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-  uniforms: { uScale: { value: 1 }, uTime: { value: 0 } },
+  uniforms: { uScale: { value: 1 }, uTime: { value: 0 }, uDay: { value: 0 } },
   vertexShader: `
-    attribute float aSize; attribute vec3 aColor; attribute float aSeed;
-    uniform float uScale, uTime;
-    varying vec3 vColor;
+    attribute float aSize; attribute vec3 aColor; attribute float aSeed; attribute float aKind;
+    uniform float uScale, uTime, uDay;
+    varying vec3 vColor; varying float vKind;
     void main() {
       vec4 mv = modelViewMatrix * vec4(position, 1.0);
       float flicker = 0.85 + 0.15 * sin(uTime * (1.5 + aSeed * 2.0) + aSeed * 40.0);
-      vColor = aColor * flicker;
-      gl_PointSize = aSize * uScale / -mv.z;
+      // by day a house is a small roof: terracotta or pale, no glow
+      vec3 roof = mix(vec3(0.72, 0.36, 0.26), vec3(0.88, 0.84, 0.76), step(0.6, aSeed));
+      vColor = uDay > 0.5 ? (aKind > 1.5 ? vec3(0.55, 0.52, 0.48) : roof) : aColor * flicker;
+      vKind = aKind;
+      gl_PointSize = aSize * uScale / -mv.z * (uDay > 0.5 ? 0.5 : 1.0);
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: `
-    varying vec3 vColor;
+    uniform float uDay;
+    varying vec3 vColor; varying float vKind;
     void main() {
       float d = length(gl_PointCoord - 0.5) * 2.0;
+      if (uDay > 0.5) {
+        if (vKind > 0.5 && vKind < 1.5) discard;      // no glow by day
+        if (d > 0.8) discard;
+        gl_FragColor = vec4(vColor * (1.0 - 0.25 * d), 1.0);
+        return;
+      }
       float a = exp(-d * d * 3.5);
       if (a < 0.02) discard;
       gl_FragColor = vec4(vColor * a, a);
@@ -211,20 +309,20 @@ function drawVillages(list) {
   if (key === villagesKey) return;
   villagesKey = key;
   const c = (N - 1) / 2, k = N / 192;
-  const pos = [], size = [], col = [], seed = [];
+  const pos = [], size = [], col = [], seed = [], kind = [];
   const ground = (x, y) => groundH[Math.min(N - 1, Math.max(0, Math.round(y))) * N + Math.min(N - 1, Math.max(0, Math.round(x)))];
   for (const [id, x, y, pop, ruin] of list) {
     if (ruin) {
       for (let j = 0; j < 3; j++) {
         const a = hash(id, j) * 6.283, r = hash(id, j + 50) * 1.5 * k;
         const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
-        pos.push(px - c, ground(px, py) + 0.3, py - c); size.push(2.2); col.push(0.35, 0.42, 0.55); seed.push(hash(id, j + 9));
+        pos.push(px - c, ground(px, py) + 0.3, py - c); size.push(2.2); col.push(0.35, 0.42, 0.55); seed.push(hash(id, j + 9)); kind.push(2);
       }
       continue;
     }
     // centre glow
     pos.push(x - c, ground(x, y) + 0.6, y - c);
-    size.push((4 + Math.sqrt(pop) * 1.1) * k); col.push(0.32, 0.15, 0.04); seed.push(hash(id, 99));
+    size.push((4 + Math.sqrt(pop) * 1.1) * k); col.push(0.32, 0.15, 0.04); seed.push(hash(id, 99)); kind.push(1);
     // houses
     const n = Math.max(2, Math.min(36, Math.round(pop / 4)));
     const R = (1 + Math.sqrt(pop) * 0.3) * k;
@@ -236,12 +334,14 @@ function drawVillages(list) {
       const warm = hash(id, j + 300);
       col.push(1.0, 0.62 + warm * 0.2, 0.25 + warm * 0.15);
       seed.push(hash(id, j + 400));
+      kind.push(0);
     }
   }
   lightGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   lightGeo.setAttribute('aSize', new THREE.Float32BufferAttribute(size, 1));
   lightGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
   lightGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
+  lightGeo.setAttribute('aKind', new THREE.Float32BufferAttribute(kind, 1));
   // roads: each living village to its nearest living neighbour within reach, draped on the ground
   const alive = list.filter((v) => !v[4]);
   const seg = [], done = new Set();
@@ -295,6 +395,9 @@ function useSnapshot(m) {
   if (m.terrain) useTerrain(m.terrain);
   drawClouds(m.clouds);
   drawVillages(m.villages);
+  // snowline: lowest in mid-winter, highest in late summer
+  const winter = 0.5 + 0.5 * Math.cos(2 * Math.PI * (m.phase - 0.875));
+  naturalTerrainMat.uniforms.uSnow.value = 0.8 - 0.2 * winter;
   ui.clock.textContent = m.alive ? `${m.year}년 · ${m.season} · 마을 ${m.alive}곳 ${m.people}명` : `${m.year}년 · ${m.season}`;
   const key = m.springs.join(';');
   if (key !== springsKey) { springsKey = key; rebuildSprings(m.springs); }
@@ -337,8 +440,43 @@ const ui = {
   fast: document.getElementById('fast'),
   regen: document.getElementById('regen'),
   clock: document.getElementById('clock'),
+  look: document.getElementById('look'),
   hint: document.getElementById('hint'),
 };
+// ---- look: natural (default) or the original simulation style ----
+const looks = {
+  natural: { terrain: naturalTerrainMat, water: naturalWaterMat, bg: null, slab: 0x7a6a55, day: 1,
+    road: { color: 0xb59e78, opacity: 0.75, blending: THREE.NormalBlending }, cloud: [0xffffff, 0.2], other: 'sim', label: '시뮬레이션' },
+  sim: { terrain: terrainMat, water: waterMat, bg: new THREE.Color(0x040a18), slab: 0x0a1a3a, day: 0,
+    road: { color: 0xffa040, opacity: 0.28, blending: THREE.AdditiveBlending }, cloud: [0xdfeeff, 0.11], other: 'natural', label: '자연' },
+};
+let look = params.get('look') || localStorage.getItem('look') || 'natural';
+if (!looks[look]) look = 'natural';
+let cloudLook = looks[look].cloud;
+function applyLook(name) {
+  look = name;
+  const L = looks[name];
+  terrain.material = L.terrain;
+  water.material = L.water;
+  scene.background = L.bg;
+  slab.material.color.setHex(L.slab);
+  lightMat.uniforms.uDay.value = L.day;
+  // lights add up at night; roofs by day are solid and hide what is under them
+  lightMat.blending = L.day ? THREE.NormalBlending : THREE.AdditiveBlending;
+  lightMat.depthWrite = !!L.day;
+  lightMat.needsUpdate = true;
+  roadMat.color.setHex(L.road.color);
+  roadMat.opacity = L.road.opacity;
+  roadMat.blending = L.road.blending;
+  roadMat.needsUpdate = true;
+  cloudLook = L.cloud;
+  cloudGroup.children.forEach((m) => m.material.color.setHex(L.cloud[0]));
+  document.body.dataset.look = name;
+  ui.look.textContent = L.label;
+  try { localStorage.setItem('look', name); } catch {}
+}
+ui.look.onclick = () => applyLook(looks[look].other);
+
 ui.fast.onclick = () => {
   ui.fast.classList.toggle('on');
   worker.postMessage({ type: 'fast', on: ui.fast.classList.contains('on') });
@@ -403,6 +541,7 @@ function frameCamera() {
 }
 
 frameCamera();
+applyLook(look);
 // ?zoom=1.5 moves the camera closer (posters); ?clean hides the buttons and text.
 if (params.has('zoom')) {
   const z = +params.get('zoom') || 1;
@@ -426,12 +565,18 @@ renderer.setAnimationLoop((now) => {
   if (pending) { const m = pending; pending = null; useSnapshot(m); }
   const t1 = performance.now();
   waterMat.uniforms.uTime.value = now / 1000;
+  naturalWaterMat.uniforms.uTime.value = now / 1000;
   lightMat.uniforms.uTime.value = now / 1000;
   const pulse = 1 + 0.35 * Math.sin(now / 300);
   springGroup.children.forEach((m, i) => {
     if (i % 2) { m.scale.setScalar(pulse); m.material.opacity = 1.3 - pulse * 0.7; }
   });
   controls.update();
+  // haze starts a little behind the middle of the map and thickens toward the far edge,
+  // however close or far the camera is
+  const camDist = camera.position.distanceTo(controls.target);
+  naturalTerrainMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
+  naturalWaterMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
   renderer.render(scene, camera);
   frame++;
   if (perf) {

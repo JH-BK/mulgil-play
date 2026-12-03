@@ -123,7 +123,7 @@ function snapshot() {
   prepare(b);
   const msg = {
     type: 'snap', b,
-    year: world.year, season: world.seasonName,
+    year: world.year, season: world.seasonName, phase: world.seasonPhase,
     clouds: world.clouds.map((c) => [c.x, c.y, c.r, c.power]),
     springs: world.springs.map((s) => [s.x, s.y]),
     villages: world.villages.list.map((v) => [v.id, v.x, v.y, Math.round(v.pop), v.ruinSince ? 1 : 0]),
