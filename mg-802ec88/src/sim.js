@@ -162,7 +162,7 @@ function carve(H, N, rand, drops) {
   const R = 2, brush = [];
   let wsum = 0;
   for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
-    const w = R - Math.hypot(dx, dy);
+    const w = R - Math.sqrt((dx) ** 2 + (dy) ** 2);
     if (w > 0) { brush.push(dx, dy, w); wsum += w; }
   }
   for (let k = 2; k < brush.length; k += 3) brush[k] /= wsum;
@@ -183,7 +183,7 @@ function carve(H, N, rand, drops) {
       const h0 = h;
       dx = dx * inertia - gx * (1 - inertia);
       dy = dy * inertia - gy * (1 - inertia);
-      const len = Math.hypot(dx, dy);
+      const len = Math.sqrt((dx) ** 2 + (dy) ** 2);
       if (len < 1e-9) break;
       dx /= len; dy /= len;
       const nx = x + dx, ny = y + dy;
@@ -251,28 +251,40 @@ export class World {
     const wa = this.rand() * Math.PI * 2;
     this.wind = { x: Math.cos(wa), y: Math.sin(wa) };
     // Soil is thick on gentle ground and thin on steep ground; bare rock on the sharpest ridges.
+    // Real depths: a metre or so on hillsides, up to about 9 m of valley fill (one cell is ~36 m).
     const H = this.H;
     for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
       const i = y * N + x;
-      const s = Math.hypot(H[i + 1] - H[i - 1], H[i + N] - H[i - N]) * 0.5;
-      this.D[i] = Math.max(0.1, Math.min(3, 3.2 - s * 3.5));
+      const s = Math.sqrt((H[i + 1] - H[i - 1]) ** 2 + (H[i + N] - H[i - N]) ** 2) * 0.5;
+      this.D[i] = Math.max(0.02, Math.min(0.25, 0.27 - s * 0.4));
     }
     // Tuning.
     this.friction = 0.6;      // per second, fraction of pipe flux lost (keeps rivers from speeding up forever)
     this.shallowDrag = 0;     // extra friction for thin water (per second, divided by depth + 0.05)
     this.evaporation = 0.01;  // per second, fraction of depth
     this.springRate = 9;      // water volume per second per spring
-    this.Kc = 0.06; this.Ks = 0.3; this.Kd = 0.4; // sediment capacity, erosion, deposition
+    // Scale: the highest peak (42 cells) is taken as about 1,500 m, so one cell is about 36 m and
+    // one year is 30 simulated seconds. Rain then comes to about 1.3 m a year and a big river runs
+    // 1-6 m deep, close to Korea. Erosion is set to real rates for a few centuries: a river bed
+    // sinks well under 10 m per 100 years, while banks on the outside of bends wear back a few
+    // metres a year, so rivers wander sideways across their valleys instead of cutting canyons.
+    this.Kc = 0.06; this.Ks = 0.0056; this.Kd = 0.4; // sediment capacity, bed erosion, deposition
     this.rockHardness = 0.12; // bedrock wears this much as fast as soil
-    this.morph = 3;           // ground changes this many times faster than the water that moves it
+    this.morph = 1;           // ground change per unit of sediment moved (kept for tuning)
+    this.bankRate = 0.03;     // outer-bank wear per second, per unit of speed x bend x depth
+                              // (~1 m a year on active bends, up to ~9 m in 10 years; seed 7)
+    this.floodSilt = 0.002;   // ground raised per second per unit of flood depth on dry land (cm per flood)
+    this.floodFertile = 0.8;  // fertility added per second per unit of flood depth on dry land
     this.talusDry = 1.3;      // steepest stable soil slope on dry ground (height per cell)
     this.creep = 0;            // share of a height difference that dry soil creeps per slide pass
     this.talusWet = 0.55;     // ...and under water, where banks give way much sooner
-    this.weathering = 0.06;   // soil made from bedrock per year where the rock is bare
-    this.cloudRate = 0.035;   // rain depth per second under the middle of a cloud
+    this.weathering = 0.0005; // soil made from bedrock per year where the rock is bare (~2 cm)
+    this.cloudRate = 0.0008;   // rain depth per second under the middle of a cloud
     this.villages = new Villages(this);
-    this.gwFlow = 0.04;       // how easily groundwater moves through soil (per second per unit of slope)
-    this.infiltration = 0.012; // depth per second that soaks into soil (thin films vanish, rivers stay)
+    this.gwFlow = 0.4;        // how easily groundwater moves through soil (per second per unit of slope)
+    this.infiltration = 0;    // standing water no longer soaks in; rain is split as it lands
+    this.gwUse = 0.5;         // share of groundwater used by plants per year
+    this.gwRelease = 1.0;     // share of groundwater seeping out to the surface per year
   }
 
   get year() { return Math.floor(this.time / YEAR) + 1; }
@@ -293,16 +305,18 @@ export class World {
   // Clouds blow in from upwind, drift across and rain more over high ground.
   climate(dt) {
     const { N, H, W, wind } = this;
-    if (this.rand() < dt * 0.22 * this.wetness) {
-      const side = (this.rand() - 0.5) * N * 0.9;
-      const r = (12 + this.rand() * 22) * this.k;
+    // Rain systems are wide and keep moving, so over a year every part of the map gets a share
+    // (about 1-1.8 m, like Korea), and one passing system leaves tens of centimetres, not metres.
+    if (this.rand() < dt * 1.35 * this.wetness) {
+      const side = (this.rand() - 0.5) * N * 1.2;
+      const r = (26 + this.rand() * 34) * this.k;
       const back = N * 0.5 + r;
       this.clouds.push({
         x: N / 2 - wind.x * back - wind.y * side,
         y: N / 2 - wind.y * back + wind.x * side,
         r,
         power: (0.5 + this.rand()) * (this.wetness > 1.2 ? 1.6 : 1),
-        speed: (3 + this.rand() * 3) * this.k,
+        speed: (6 + this.rand() * 6) * this.k,
         drift: (this.rand() - 0.5) * 0.6,
       });
     }
@@ -311,12 +325,21 @@ export class World {
       c.y += (wind.y + wind.x * c.drift) * c.speed * dt;
       const x0 = Math.max(1, Math.floor(c.x - c.r)), x1 = Math.min(N - 2, Math.ceil(c.x + c.r));
       const y0 = Math.max(1, Math.floor(c.y - c.r)), y1 = Math.min(N - 2, Math.ceil(c.y + c.r));
-      const r2 = c.r * c.r, amt = this.cloudRate * c.power * dt;
+      // rain is laid down every other step (twice as much), which halves the cost of wide clouds
+      if (this.steps % 2) continue;
+      const r2 = c.r * c.r, amt = this.cloudRate * c.power * dt * 2;
+      const { D, GW } = this;
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
         const d2 = (x - c.x) ** 2 + (y - c.y) ** 2;
         if (d2 >= r2) continue;
         const i = y * N + x;
-        W[i] += amt * (1 - d2 / r2) * (0.35 + H[i] / this.top);
+        const rain = amt * (1 - d2 / r2) * (0.7 + 0.6 * H[i] / this.top); // mountains get up to ~2x
+        // Most rain soaks in. The wetter the ground already is, the more runs off over the surface
+        // (saturation-excess runoff); bare rock sheds most of it.
+        const full = Math.min(1, GW[i] / (0.2 + 3.5 * D[i]));
+        const run = Math.min(1, 0.15 + 0.85 * full * full + (D[i] < 0.03 ? 0.5 : 0));
+        W[i] += rain * run;
+        GW[i] += rain * (1 - run);
       }
     }
     // A cloud is gone once it has blown past the far side.
@@ -366,7 +389,7 @@ export class World {
         const d = Math.max(0.05, (w0 + w1) * 0.5);
         let u = (fR[i - 1] - fL[i] + fR[i] - fL[i + 1]) * 0.5 / d;
         let v = (fB[i - N] - fT[i] + fB[i] - fT[i + N]) * 0.5 / d;
-        const sp = Math.hypot(u, v);
+        const sp = Math.sqrt((u) ** 2 + (v) ** 2);
         if (sp > 20) { u *= 20 / sp; v *= 20 / sp; }
         U[i] = u; V[i] = v;
       }
@@ -382,6 +405,7 @@ export class World {
     }
     if (this.steps % 4 === 2) this.groundwater(dt * 4);
     if (this.steps % 4 === 3) this.records(dt * 4);
+    if (this.erosion && this.steps % 4 === 1) this.banks(dt * 4);
     this.villages.watch();
     this.villages.tick();
     // 5. Evaporation (faster in summer) and soaking into the soil.
@@ -390,26 +414,36 @@ export class World {
     for (let i = 0; i < W.length; i++) {
       if (W[i] === 0) continue;
       let w = W[i] * ev;
+      if (w < 1e-6) { W[i] = 0; continue; } // a film this thin is gone (and keeps the maths fast)
       if (w > 0) {
         // Soil that is already full of water (a riverbed, a wet valley floor) takes no more,
         // so a river does not drain away into its own bed.
-        const space = 0.2 + 0.35 * D[i] - GW[i];
-        const soak = space > 0 ? Math.min(w, inf * Math.min(1, D[i]), space) : 0;
+        const space = 0.2 + 3.5 * D[i] - GW[i];
+        const soak = space > 0 ? Math.min(w, inf * Math.min(1, D[i] * 10), space) : 0;
         w -= soak; GW[i] += soak;
       }
       W[i] = w;
     }
     if (this.steps % 20 === 0) {
       const years = (20 * dt) / YEAR;
+      const slow = this.steps % 200 === 0; // weathering is so slow that every 10 s is plenty
       const fade = 1 - years / 15; // about 15 years to fade
       for (let i = 0; i < this.F.length; i++) this.F[i] *= fade;
       // Weathering turns the top of the bedrock into soil: fast on bare rock, slow under deep soil.
       // The ground height stays the same; only the boundary between rock and soil moves down.
       const D = this.D;
-      for (let i = 0; i < D.length; i++) D[i] += years * this.weathering * Math.exp(-D[i]);
-      // Plants draw some groundwater up and breathe it out (about 7 years to halve).
-      const gwKeep = 1 - years * 0.1;
-      for (let i = 0; i < GW.length; i++) GW[i] *= gwKeep;
+      if (slow) for (let i = 0; i < D.length; i++) D[i] += 10 * years * this.weathering * Math.exp(-D[i] / 0.1);
+      // Groundwater as a slow bucket: plants draw some up and breathe it out (evapotranspiration),
+      // and some seeps back out to the surface at a steady rate (baseflow), about 60% of the store
+      // a year. Seeped water runs downhill like rain and is what keeps rivers going in dry months.
+      const et = years * this.gwUse, out = years * this.gwRelease;
+      for (let i = 0; i < GW.length; i++) {
+        const g = GW[i];
+        if (g <= 0) continue;
+        const seep = g * out;
+        GW[i] = g - seep - g * et;
+        W[i] += seep;
+      }
     }
   }
 
@@ -432,7 +466,7 @@ export class World {
         // Carrying power grows with depth, so a thin sheet of rain barely scratches a hillside
         // while a river channel keeps digging (closer to stream power than a speed-only rule).
         const depthFactor = Math.min(1, w / 2);
-        const cap = Kc * Math.max(sin, 0.03) * Math.hypot(U[i], V[i]) * depthFactor;
+        const cap = Kc * Math.max(sin, 0.03) * Math.sqrt((U[i]) ** 2 + (V[i]) ** 2) * depthFactor;
         if (cap > S[i]) {
           const want = Math.min(Ks * (cap - S[i]) * dt, maxCut);
           // Soil goes first; once it is gone the water wears the bedrock, much more slowly.
@@ -473,10 +507,80 @@ export class World {
     for (let i = 0; i < W.length; i++) {
       const w = W[i];
       if (w === 0 && QY[i] === 0 && WY[i] === 0 && FY[i] === 0) continue;
-      QY[i] += ((w > 0 ? w * Math.hypot(U[i], V[i]) : 0) - QY[i]) * a3;
+      QY[i] += ((w > 0 ? w * Math.sqrt((U[i]) ** 2 + (V[i]) ** 2) : 0) - QY[i]) * a3;
       WY[i] += (w - WY[i]) * a;
-      FY[i] += ((w > 0.5 ? 1 : 0) - FY[i]) * b;
+      FY[i] += ((w > 0.03 ? 1 : 0) - FY[i]) * b;
+      // A flood over ground that is usually dry leaves a thin layer of fine silt: a few tens of
+      // centimetres in a big flood. It makes the best farmland.
+      if (w > 0.02 && WY[i] < 0.005) {
+        const silt = this.floodSilt * w * dt;
+        this.H[i] += silt; this.D[i] += silt;
+        this.F[i] += this.floodFertile * w * dt;
+        this.terrainDirty = true;
+      }
     }
+  }
+
+  // Bank erosion. In a bend the water keeps going straight a little longer than the channel does
+  // and runs into the outer bank, which wears away; the soil joins the water's load and settles
+  // where the water is slow, on the inside of the bend. So bends grow and the river shifts
+  // sideways across its valley over decades. The bend is measured from the flow direction two
+  // cells upstream to two cells downstream; a straight reach barely touches its banks.
+  banks(dt) {
+    const { N, H, D, W, U, V, S } = this;
+    const K = this.bankRate * dt;
+    const at = (A, x, y) => {
+      x = Math.min(N - 1.001, Math.max(0, x)); y = Math.min(N - 1.001, Math.max(0, y));
+      const ix = x | 0, iy = y | 0, fx = x - ix, fy = y - iy, k = iy * N + ix;
+      return A[k] * (1 - fx) * (1 - fy) + A[k + 1] * fx * (1 - fy) + A[k + N] * (1 - fx) * fy + A[k + N + 1] * fx * fy;
+    };
+    const nb = [-1, 1, -N, N], ox = [-1, 1, 0, 0], oy = [0, 0, -1, 1];
+    let changed = false;
+    for (let y = 3; y < N - 3; y++) {
+      for (let x = 3; x < N - 3; x++) {
+        const c = y * N + x;
+        const w = W[c];
+        if (w < 0.008) continue;
+        const sp = Math.sqrt((U[c]) ** 2 + (V[c]) ** 2);
+        if (w * sp < 0.04) continue;                // only larger rivers (top ~3% by flow) wander
+        const tx = U[c] / sp, ty = V[c] / sp;
+        const ux = at(U, x - 2 * tx, y - 2 * ty), uy = at(V, x - 2 * tx, y - 2 * ty);
+        const dx = at(U, x + 2 * tx, y + 2 * ty), dy = at(V, x + 2 * tx, y + 2 * ty);
+        const lu = Math.sqrt((ux) ** 2 + (uy) ** 2), ld = Math.sqrt((dx) ** 2 + (dy) ** 2);
+        if (lu < 1e-3 || ld < 1e-3) continue;
+        const turn = (ux * dy - uy * dx) / (lu * ld);  // sine of the bend angle, signed
+        if (Math.abs(turn) < 0.05) continue;
+        // outer side of the bend: away from the centre the river is turning around
+        const s = turn > 0 ? 1 : -1;
+        const oxv = s * ty, oyv = -s * tx;
+        // the inner bank: the side cell facing the centre of the bend, if it is low (a bar)
+        let inner = -1, best = 0.3;
+        for (let k = 0; k < 4; k++) {
+          const into = -(ox[k] * oxv + oy[k] * oyv);
+          const j = c + nb[k];
+          if (into > best && H[j] < H[c] + w) { best = into; inner = j; }
+        }
+        for (let k = 0; k < 4; k++) {
+          const out = ox[k] * oxv + oy[k] * oyv;
+          if (out < 0.3) continue;
+          const b = c + nb[k];
+          const rise = H[b] - (H[c] + w);             // bank standing above the water surface
+          if (rise <= 0) continue;
+          const want = K * sp * Math.abs(turn) * out * Math.min(w, 0.1);
+          const soil = Math.min(want, D[b]);
+          const cut = Math.min(soil + (want - soil) * this.rockHardness, rise + w);
+          if (cut <= 0) continue;
+          H[b] -= cut;
+          D[b] = Math.max(0, D[b] - cut);
+          // What the outer bank loses builds the inner bank (a point bar), so the river keeps its
+          // width and moves sideways; if there is no low inner side, the water carries it off.
+          if (inner >= 0) { H[inner] += cut; D[inner] += cut; this.F[inner] += cut * 5; }
+          else S[c] += cut;
+          changed = true;
+        }
+      }
+    }
+    if (changed) this.terrainDirty = true;
   }
 
   // Groundwater creeps downhill through the soil, far slower than surface water. Its level is the
@@ -485,7 +589,9 @@ export class World {
   groundwater(dt) {
     const { N, H, D, GW, W, dH } = this;
     const k = this.gwFlow * dt;
-    const room = (i) => 0.2 + 0.35 * D[i];
+    // Water is held in the soil and the weathered rock under it, so storage is several times the
+    // soil depth.
+    const room = (i) => 0.2 + 3.5 * D[i];
     dH.fill(0);
     for (let y = 1; y < N - 1; y++) {
       for (let x = 1; x < N - 1; x++) {
@@ -564,7 +670,7 @@ export class World {
       if (!Number.isFinite(w) || !Number.isFinite(this.H[i]) || this.D[i] < -1e-3) bad++;
       vol += w; if (w > 0.1) wet++; if (w > maxW) maxW = w;
       soil += this.D[i];
-      const sp = Math.hypot(this.U[i], this.V[i]); if (w > 0.1 && sp > maxV) maxV = sp;
+      const sp = Math.sqrt((this.U[i]) ** 2 + (this.V[i]) ** 2); if (w > 0.1 && sp > maxV) maxV = sp;
     }
     return { year: this.year, season: this.seasonName, villages: this.villages.alive, people: this.villages.people, clouds: this.clouds.length, vol: Math.round(vol), wet, maxW: +maxW.toFixed(2), maxV: +maxV.toFixed(1), soil: Math.round(soil), bad };
   }
@@ -576,7 +682,7 @@ export class World {
     for (let tries = 0; tries < 4000 && spots.length < count; tries++) {
       const x = 8 + Math.floor(this.rand() * (N - 16)), y = 8 + Math.floor(this.rand() * (N - 16));
       if (H[y * N + x] < this.top * 0.6) continue;
-      if (spots.some((s) => Math.hypot(s.x - x, s.y - y) < N * 0.2)) continue;
+      if (spots.some((s) => Math.sqrt((s.x - x) ** 2 + (s.y - y) ** 2) < N * 0.2)) continue;
       spots.push({ x, y });
     }
     return spots;

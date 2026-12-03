@@ -159,7 +159,7 @@ function drawClouds(cs) {
     m.scale.setScalar(r * 1.25);
     // fade in and out at the map edge so clouds do not pop
     const edge = Math.min(x, y, N - x, N - y);
-    m.material.opacity = 0.22 * Math.min(1, power) * Math.max(0, Math.min(1, (edge + r) / r));
+    m.material.opacity = 0.11 * Math.min(1, power) * Math.max(0, Math.min(1, (edge + r) / r));
   });
 }
 

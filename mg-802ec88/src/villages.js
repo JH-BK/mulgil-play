@@ -31,7 +31,7 @@ export class Villages {
     const { W, N } = this.w;
     for (const v of this.list) {
       if (v.ruinSince) continue;
-      if (W[v.y * N + v.x] > 0.5) this.hit.add(v.id);
+      if (W[v.y * N + v.x] > 0.03) this.hit.add(v.id); // about a metre or more of water in the village
     }
   }
 
@@ -65,8 +65,8 @@ export class Villages {
     const dist = this.access;           // first holds distance to water, then access
     const q = [];
     for (let i = 0; i < n; i++) {
-      // reliable water: about the top 5% of cells by yearly flow (seed 7 measured), or a lake
-      if (QY[i] > 0.4 || WY[i] > 0.3) { dist[i] = 0; q.push(i); } else dist[i] = 1e9;
+      // reliable water: about the top 5% of cells by 3-year flow (seed 7 measured), or a lake
+      if (QY[i] > 0.02 || WY[i] > 0.02) { dist[i] = 0; q.push(i); } else dist[i] = 1e9;
     }
     // breadth-first distance in cells from reliable water
     for (let h = 0; h < q.length; h++) {
@@ -86,10 +86,10 @@ export class Villages {
         const well = Math.min(0.4, GW[i] * 1.5);
         const access = Math.max(river, well);
         dist[i] = access;
-        const slope = Math.hypot(H[i + 1] - H[i - 1], H[i + N] - H[i - N]) * 0.5;
+        const slope = Math.sqrt((H[i + 1] - H[i - 1]) ** 2 + (H[i + N] - H[i - N]) ** 2) * 0.5;
         const flat = Math.max(0, 1 - slope / 0.5);
-        const soil = Math.min(1, 0.3 + D[i] * 0.25 + F[i] * 0.4);
-        const wet = WY[i] > 0.03 || QY[i] > 0.05 ? 0 : 1; // not on ground that is usually wet
+        const soil = Math.min(1, 0.3 + D[i] * 2.5 + F[i] * 0.4); // D is metres-thin: 0.25 is ~9 m
+        const wet = WY[i] > 0.005 || QY[i] > 0.004 ? 0 : 1; // not on ground that is usually wet
         const safe = Math.max(0, 1 - FY[i] * 4);
         const cold = H[i] > top * 0.7 ? 0.3 : 1; // high ground is a hard place to live
         this.score[i] = access * flat * soil * wet * safe * cold;
@@ -126,7 +126,7 @@ export class Villages {
       if (x < edge || y < edge || x >= N - edge || y >= N - edge) continue;
       const s = this.score[y * N + x];
       if (s <= bs) continue;
-      if (this.list.some((v) => Math.hypot(v.x - x, v.y - y) < gap)) continue;
+      if (this.list.some((v) => Math.sqrt((v.x - x) ** 2 + (v.y - y) ** 2) < gap)) continue;
       bs = s; best = y * N + x;
     }
     return best;
