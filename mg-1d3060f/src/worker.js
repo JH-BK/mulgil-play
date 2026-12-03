@@ -98,17 +98,20 @@ function prepare(b) {
       // dep: water surface relative to the ground; negative sinks a dry cell's water out of sight
       // just under the ground: on the fine mesh the drawn edge then comes from the smooth visibility
       // value, not from the water plane diving into the bank within a fraction of a cell
-      if (v <= 0.05) { b.dep[i] = -0.03; continue; }
+      if (v <= 0.05) { b.dep[i] = -0.05; continue; }
       const w = slowW[i];
       // a cell with water of its own sits on its own water
-      if (m[i] > 0.05) { b.dep[i] = Math.max(w, 0.06); continue; }
+      // the real water level: shallow water stays shallow instead of floating on the ground
+      if (m[i] > 0.05) { b.dep[i] = Math.max(w, 0.004); continue; }
       // little water here: use the wettest neighbour's level, never far above this ground
       let lvl = -1e9;
       if (x > 0 && slowW[i - 1] > 0.01) lvl = Math.max(lvl, H[i - 1] + slowW[i - 1]);
       if (x < N - 1 && slowW[i + 1] > 0.01) lvl = Math.max(lvl, H[i + 1] + slowW[i + 1]);
       if (y > 0 && slowW[i - N] > 0.01) lvl = Math.max(lvl, H[i - N] + slowW[i - N]);
       if (y < N - 1 && slowW[i + N] > 0.01) lvl = Math.max(lvl, H[i + N] + slowW[i + N]);
-      b.dep[i] = lvl > -1e9 ? Math.min(lvl + 0.04 - H[i], 0.15) : 0.03;
+      // the neighbour's level carried over: below this ground the bank hides it, so the water's
+      // edge falls where the land rises above the water
+      b.dep[i] = lvl > -1e9 ? Math.max(-0.05, Math.min(lvl - H[i], 0.05)) : 0.004;
     }
   }
 }

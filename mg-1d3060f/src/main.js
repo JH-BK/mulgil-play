@@ -108,10 +108,11 @@ const GRID = NOISE + `
   }`;
 // Both looks share these vertex shaders; only the colouring differs.
 const TERRAIN_VS = GRID + `
-  varying float vH, vSoil, vFert, vTree, vDist; varying vec3 vN; varying vec2 vXZ;
+  varying float vH, vSoil, vFert, vTree, vWet, vDist; varying vec3 vN; varying vec2 vXZ;
   void main() {
     vec2 g = position.xz + uC;
     vTree = lin(tTree, g);
+    vWet = lin(tVis, g);
     float soil, fert;
     vec4 h = groundAt(g, soil, fert);
     vec3 p = vec3(position.x, h.x, position.z);
@@ -125,12 +126,16 @@ const WATER_VS = GRID + `
   varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
   void main() {
     vec2 g = position.xz + uC;
-    vec3 c = groundCurve(g);
+    // The water surface is a level, joined in straight lines between cells, so a pond is flat and
+    // a river only tilts along its course. The curved ground then rises through it at the banks,
+    // which is where the shore appears.
     float e = 0.5;
-    float d0 = lin(tDep, g), dx = lin(tDep, g + vec2(e, 0.0)), dz = lin(tDep, g + vec2(0.0, e));
-    vec3 p = vec3(position.x, c.x + d0, position.z);
+    float l0 = lin(tH, g) + lin(tDep, g);
+    float lx = lin(tH, g + vec2(e, 0.0)) + lin(tDep, g + vec2(e, 0.0));
+    float lz = lin(tH, g + vec2(0.0, e)) + lin(tDep, g + vec2(0.0, e));
+    vec3 p = vec3(position.x, l0, position.z);
     vW = lin(tVis, g); vS = lin(tSpd, g); vPos = p;
-    vN = normalize(vec3(-(c.y + (dx - d0) / e), 1.0, -(c.z + (dz - d0) / e)));
+    vN = normalize(vec3(-(lx - l0) / e, 1.0, -(lz - l0) / e));
     vec4 wp = modelMatrix * vec4(p, 1.0);
     vView = normalize(cameraPosition - wp.xyz);
     vec4 mv = viewMatrix * wp;
@@ -168,6 +173,7 @@ const terrainMat = new THREE.ShaderMaterial({
 
 const waterMat = new THREE.ShaderMaterial({
   transparent: true,
+  polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
   uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 } },
   vertexShader: WATER_VS,
   fragmentShader: `
@@ -202,7 +208,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
     uniform float uMaxH, uSnow, uScale, uAutumn; uniform vec3 uLight, uSky; uniform vec2 uFog;
-    varying float vH, vSoil, vFert, vTree, vDist; varying vec3 vN; varying vec2 vXZ;
+    varying float vH, vSoil, vFert, vTree, vWet, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
       vec3 n = normalize(vN);
       float t = clamp(vH / uMaxH, 0.0, 1.0);
@@ -240,6 +246,8 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       col = mix(col, rock * (0.88 + nz * 0.24), rk);
       float sn = smoothstep(uSnow, uSnow + 0.05, t + (nz - 0.5) * 0.08) * (1.0 - smoothstep(0.42, 0.62, slope));
       col = mix(col, snow, sn);
+      // ground along the water is damp: darker and a little greener, so the shore blends in
+      col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.02, 0.2, vWet));
       float d = max(dot(n, uLight), 0.0);
       vec3 lit = col * (0.58 + 0.55 * d) + vec3(0.03, 0.05, 0.08) * n.y;
       lit *= 0.95 + nz * 0.1;
@@ -249,24 +257,32 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
 });
 const naturalWaterMat = new THREE.ShaderMaterial({
   transparent: true,
+  depthWrite: false,
+  // water lying almost on the ground wins the depth test instead of flickering with it
+  polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
   uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) } },
   vertexShader: WATER_VS,
   fragmentShader: `
     uniform vec3 uLight, uSky; uniform float uTime; uniform vec2 uFog;
     varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
     void main() {
-      if (vW < 0.07) discard;
+      if (vW < 0.04) discard;
       vec3 n = normalize(vN);
-      float depth = smoothstep(0.07, 0.7, vW);
+      // small moving ripples in the shading only
+      float t = uTime * 0.6;
+      n = normalize(n + vec3(sin(vPos.x * 2.3 + t) + sin(vPos.z * 1.7 - t * 1.3), 0.0,
+                             cos(vPos.z * 2.1 + t * 0.8) + sin(vPos.x * 1.3 + t)) * 0.04);
+      float depth = smoothstep(0.05, 0.6, vW);
       float fast = clamp(vS / 9.0, 0.0, 1.0);
-      vec3 col = mix(vec3(0.42, 0.66, 0.74), vec3(0.17, 0.40, 0.58), depth);
-      float ripple = 0.5 + 0.5 * sin(vPos.x * 1.7 + vPos.z * 1.3 - uTime * (2.0 + 6.0 * fast));
-      col = mix(col, vec3(0.86, 0.93, 0.95), fast * 0.35 * ripple);
-      float spec = pow(max(dot(reflect(-uLight, n), vView), 0.0), 60.0);
-      float fres = pow(1.0 - max(dot(n, vView), 0.0), 3.0);
-      col = mix(col, uSky, fres * 0.35) + spec * 0.5;
+      vec3 col = mix(vec3(0.33, 0.58, 0.66), vec3(0.17, 0.38, 0.54), depth);
+      col = mix(col, vec3(0.70, 0.80, 0.80), fast * 0.18);
+      float spec = pow(max(dot(reflect(-uLight, n), vView), 0.0), 80.0);
+      float fres = pow(1.0 - max(dot(n, vView), 0.0), 4.0);
+      col = mix(col, uSky * 0.95, fres * 0.5) + spec * 0.35;
       float haze = smoothstep(uFog.x, uFog.y, vDist);
-      gl_FragColor = vec4(mix(col, uSky, haze * 0.55), 0.85);
+      // soft edge, and shallow water lets the ground show through
+      float a = smoothstep(0.04, 0.12, vW) * (0.72 + 0.22 * depth);
+      gl_FragColor = vec4(mix(col, uSky, haze * 0.55), a);
     }`,
 });
 
