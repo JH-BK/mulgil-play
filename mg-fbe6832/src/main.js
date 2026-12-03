@@ -54,14 +54,14 @@ function fineMesh() {
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   return g;
 }
-function gridTexture(size = N) {
-  const t = new THREE.DataTexture(new Float32Array(size * size), size, size, THREE.RedFormat, THREE.FloatType);
+function gridTexture(size = N, two = false) {
+  const t = new THREE.DataTexture(new Float32Array(size * size * (two ? 2 : 1)), size, size, two ? THREE.RGFormat : THREE.RedFormat, THREE.FloatType);
   t.minFilter = t.magFilter = THREE.NearestFilter;
   t.needsUpdate = true;
   return t;
 }
 const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture(),
-  line: gridTexture() }; // running water: the middle cells of channels (see prepare in worker.js)
+  line: gridTexture(2 * N, true) }; // running water on a grid twice as fine: signed distance, half width (see worker.js)
 function setGrid(t, data) { t.image.data.set(data); t.needsUpdate = true; }
 const gridUniforms = {
   tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works }, tTrace: { value: tex.trace },
@@ -74,6 +74,30 @@ const NOISE = `
     vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
   }`;
+// How much water to draw at a grid position: standing water and floods (tVis, on the model grid)
+// or a river line (tLine, on a grid twice as fine: texel t sits at grid position t / 2). Used by
+// the vertex shaders and, for a crisp edge whatever the mesh, by the fragment shaders.
+const WATER_AT = `
+  float fetchW(sampler2D t, ivec2 p, int n) { return texelFetch(t, clamp(p, ivec2(0), ivec2(n - 1)), 0).r; }
+  float linW(sampler2D t, vec2 h, int n) {
+    vec2 b = floor(h), f = h - b; ivec2 i = ivec2(b);
+    return mix(mix(fetchW(t, i, n), fetchW(t, i + ivec2(1, 0), n), f.x), mix(fetchW(t, i + ivec2(0, 1), n), fetchW(t, i + ivec2(1, 1), n), f.x), f.y);
+  }
+  // signed distance, half width and plain distance at a fine grid point
+  vec3 fetchRG(ivec2 p, int n) { vec2 v = texelFetch(tLine, clamp(p, ivec2(0), ivec2(n - 1)), 0).rg; return vec3(v, abs(v.x)); }
+  // a river line: from the signed distance to the line and the half width there, a value that is
+  // 0.07 (the drawn edge) at the half width; the signed distance blends exactly between grid points.
+  // Between two streams the grid points on either side carry opposite signs, which blend to zero;
+  // the blended plain distance (at most ~0.36 cell too large near a line) rules that out.
+  float lineAt(vec2 g) {
+    int n = int(uN) * 2;
+    vec2 h = g * 2.0, b = floor(h), f = h - b; ivec2 i = ivec2(b);
+    vec3 sw = mix(mix(fetchRG(i, n), fetchRG(i + ivec2(1, 0), n), f.x), mix(fetchRG(i + ivec2(0, 1), n), fetchRG(i + ivec2(1, 1), n), f.x), f.y);
+    float d = max(abs(sw.x), sw.z - 0.36);
+    return 0.07 + (sw.y - d) * 0.3;
+  }
+  float waterAt(vec2 g) { return max(linW(tVis, g, int(uN)), lineAt(g)); }
+`;
 const GRID = NOISE + `
   uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tTrace, tDep, tVis, tSpd, tLine;
   uniform float uN, uC, uTop, uDetail;
@@ -82,23 +106,7 @@ const GRID = NOISE + `
     vec2 b = floor(g), f = g - b; ivec2 i = ivec2(b);
     return mix(mix(fetchG(t, i), fetchG(t, i + ivec2(1, 0)), f.x), mix(fetchG(t, i + ivec2(0, 1)), fetchG(t, i + ivec2(1, 1)), f.x), f.y);
   }
-  // running water: the middle cells of channels, read with a cubic B-spline (16 cells), so a
-  // line of cells, even a diagonal or stepped one, reads as one smooth, gently curving stream
-  vec4 bsW(float t) { float t2 = t * t, t3 = t2 * t, s = 1.0 - t;
-    return vec4(s * s * s, 3.0 * t3 - 6.0 * t2 + 4.0, -3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0, t3) / 6.0; }
-  float linL(vec2 g) {
-    vec2 b = floor(g), f = g - b; ivec2 i = ivec2(b);
-    vec4 wx = bsW(f.x), wy = bsW(f.y);
-    float s = 0.0;
-    for (int y = 0; y < 4; y++) {
-      vec4 row = vec4(fetchG(tLine, i + ivec2(-1, y - 1)), fetchG(tLine, i + ivec2(0, y - 1)),
-                      fetchG(tLine, i + ivec2(1, y - 1)), fetchG(tLine, i + ivec2(2, y - 1)));
-      s += dot(row, wx) * wy[y];
-    }
-    return s;
-  }
-  // how much water to draw here: standing water and floods, or a river line
-  float waterAt(vec2 g) { return max(lin(tVis, g), linL(g)); }
+  ` + WATER_AT + `
   vec4 crW(float t) { float t2 = t * t, t3 = t2 * t;
     return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2); }
   vec4 crD(float t) { float t2 = t * t;
@@ -154,15 +162,22 @@ const TERRAIN_VS = GRID + `
   }`;
 const WATER_VS = GRID + `
   varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
+  // The water surface is a level, joined in straight lines between cells, so a pond is flat and
+  // a river only tilts along its course. The curved ground then rises through it at the banks,
+  // which is where the shore appears. Under a drawn river line the surface is kept just above the
+  // curved ground: a stream is narrower than a cell, and where the straight-line level dipped
+  // under the curve the ground hid the water in patches, so the stream looked like a row of beads.
+  float surface(vec2 g) {
+    float l = lin(tH, g) + lin(tDep, g);
+    if (lineAt(g) > 0.05) l = max(l, groundCurve(g).x + 0.03 * uN / 192.0);
+    return l;
+  }
   void main() {
     vec2 g = position.xz + uC;
-    // The water surface is a level, joined in straight lines between cells, so a pond is flat and
-    // a river only tilts along its course. The curved ground then rises through it at the banks,
-    // which is where the shore appears.
     float e = 0.5;
-    float l0 = lin(tH, g) + lin(tDep, g);
-    float lx = lin(tH, g + vec2(e, 0.0)) + lin(tDep, g + vec2(e, 0.0));
-    float lz = lin(tH, g + vec2(0.0, e)) + lin(tDep, g + vec2(0.0, e));
+    float l0 = surface(g);
+    float lx = surface(g + vec2(e, 0.0));
+    float lz = surface(g + vec2(0.0, e));
     vec3 p = vec3(position.x, l0, position.z);
     vW = waterAt(g); vS = lin(tSpd, g); vPos = p;
     vN = normalize(vec3(-(lx - l0) / e, 1.0, -(lz - l0) / e));
@@ -211,10 +226,13 @@ const waterMat = new THREE.ShaderMaterial({
   uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 } },
   vertexShader: WATER_VS,
   fragmentShader: `
-    uniform vec3 uLight; uniform float uTime;
-    varying float vW, vS; varying vec3 vN, vView, vPos;
+    uniform vec3 uLight; uniform float uTime, uN, uC;
+    uniform sampler2D tVis, tLine;
+    ` + WATER_AT + `
+    varying float vS; varying vec3 vN, vView, vPos;
     void main() {
-      if (vW < 0.07) discard;  // the edge follows the smoothly interpolated value, not the triangles
+      float vW = waterAt(vPos.xz + uC);
+      if (vW < 0.07) discard;  // the edge follows the smoothly interpolated value, not the triangles  // the edge follows the smoothly interpolated value, not the triangles
       vec3 n = normalize(vN);
       float depth = smoothstep(0.03, 1.2, vW);
       float fast = clamp(vS / 9.0, 0.0, 1.0);
@@ -241,9 +259,11 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
   },
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
-    uniform float uMaxH, uSnow, uScale; uniform vec3 uLight, uSky; uniform vec2 uFog;
+    uniform float uMaxH, uSnow, uScale, uN, uC; uniform sampler2D tVis, tLine;
+    ` + WATER_AT + ` uniform vec3 uLight, uSky; uniform vec2 uFog;
     varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
+      float wetF = waterAt(vXZ + uC); // drawn water at this pixel
       vec3 n = normalize(vN);
       float t = clamp(vH / uMaxH, 0.0, 1.0);
       float slope = 1.0 - n.y;                       // 0 flat, ~0.3 at 45 degrees
@@ -272,7 +292,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       // a crisp, ragged forest edge: a narrow cut-off shifted by fine noise, anti-aliased to a pixel
       float edgeN = vnoise(q * 1.7) * 0.6 + vnoise(q * 4.3) * 0.4;
       // no forest under water that is drawn (a flood, a new lake): the trees stop at the shore
-      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.055, 0.075, vWet) * 1.5;
+      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.055, 0.075, wetF) * 1.5;
       float fw = max(fwidth(fv), 0.01);
       float inWoods = smoothstep(0.5 - fw, 0.5 + fw, fv);
       // single tree crowns up close: round crowns on a jittered grid, lit on the sun side,
@@ -318,7 +338,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       float sn = smoothstep(uSnow, uSnow + 0.05, t + (nz - 0.5) * 0.08) * (1.0 - smoothstep(0.42, 0.62, slope));
       col = mix(col, snow, sn);
       // an old river course the water has left: a darker, damp-meadow strip
-      float old = smoothstep(0.12, 0.6, vTrace) * (1.0 - smoothstep(0.02, 0.12, vWet));
+      float old = smoothstep(0.12, 0.6, vTrace) * (1.0 - smoothstep(0.02, 0.12, wetF));
       col = mix(col, col * vec3(0.80, 0.90, 0.82), old * 0.7);
       // works built by villages: an earth levee (1) is a pale grassy bank, a weir (2) grey stone
       float lev = smoothstep(0.3, 0.8, vWorks) * (1.0 - smoothstep(1.2, 1.6, vWorks));
@@ -326,7 +346,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       col = mix(col, vec3(0.70, 0.72, 0.50), lev * 0.75);
       col = mix(col, vec3(0.62, 0.61, 0.58), dam * 0.9);
       // ground along the water is damp: darker and a little greener, so the shore blends in
-      col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.05, 0.15, vWet));
+      col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.05, 0.15, wetF));
       float d = max(dot(n, uLight), 0.0);
       vec3 lit = col * (0.46 + 0.72 * d) + vec3(0.03, 0.05, 0.08) * n.y;
       lit *= 0.95 + nz * 0.1;
@@ -343,14 +363,18 @@ const naturalWaterMat = new THREE.ShaderMaterial({
   uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) } },
   vertexShader: WATER_VS,
   fragmentShader: NOISE + `
-    uniform vec3 uLight, uSky; uniform float uTime, uN; uniform vec2 uFog;
-    varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
+    uniform vec3 uLight, uSky; uniform float uTime, uN, uC; uniform vec2 uFog;
+    uniform sampler2D tVis, tLine;
+    ` + WATER_AT + `
+    varying float vS, vDist; varying vec3 vN, vView, vPos;
     // a ripple height: two layers of smooth noise drifting different ways, so there is no
     // repeating pattern (sines along x and z made a grid of bright dots on open water)
     float ripple(vec2 p, float t) {
       return vnoise(p + vec2(t * 0.31, t * 0.17)) + 0.55 * vnoise(p * 2.3 + vec2(-t * 0.23, t * 0.41) + 5.1);
     }
     void main() {
+      // the water value for this pixel, not the mesh corners: a crisp edge even for a thin stream
+      float vW = waterAt(vPos.xz + uC);
       if (vW < 0.04) discard;
       vec3 n = normalize(vN);
       // small moving ripples in the shading only, about the same size in metres on any grid,
