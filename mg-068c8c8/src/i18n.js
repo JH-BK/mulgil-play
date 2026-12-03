@@ -11,7 +11,7 @@ export const TEXT = {
     // the slow climate, named by whichever swing stands out most right now
     climate: (wet, warm) => spellName(wet, warm, ['비가 잦은 시기', '가문 시기', '따뜻한 시기', '추운 시기', '고른 날씨']),
     clock: (y, s) => `${y}년 · ${s}`,
-    clockVillages: (y, s, n, p) => `${y}년 · ${s} · 마을 ${n}곳 ${p}명`,
+    clockVillages: (y, s, n, p) => `${y}년 · ${s}\n마을 ${n}곳 ${p}명`,
     computing: (y) => `${y}년까지 계산 중`,
     meaning: (m) => `이름 풀이: ${m}`,
     now: (pop, peak, cap) => `${pop}명 · 가장 많을 때 ${peak}명 · 땅이 먹여 살릴 수 있는 수 ${cap}명`,

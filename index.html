@@ -16,7 +16,7 @@
     color: #a9cdf5; letter-spacing: 0.08em; pointer-events: none; font-variant-numeric: tabular-nums; }
   html[lang="en"] #title { letter-spacing: 0.12em; }
   #clock { white-space: pre-line; text-align: right; line-height: 1.4; }
-  html[lang="en"] #hint { top: max(66px, calc(env(safe-area-inset-top) + 52px)); }
+  #hint { top: max(66px, calc(env(safe-area-inset-top) + 52px)) !important; }
   #hint { position: fixed; top: max(48px, calc(env(safe-area-inset-top) + 34px)); left: 18px; right: 18px;
     font-size: 13px; color: #8fb6e6; pointer-events: none; transition: opacity 0.8s; }
   #hint.gone { opacity: 0; }
@@ -68,7 +68,7 @@
   body.clean #title, body.clean #hint, body.clean #bar, body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-9bca8aa/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-9bca8aa/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-068c8c8/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-068c8c8/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
@@ -97,6 +97,6 @@
   <button id="regen" data-t="regen">새 지형</button>
   <button id="lang" class="small" data-t="lang">EN</button>
 </div>
-<script type="module" src="./mg-9bca8aa/src/main.js"></script>
+<script type="module" src="./mg-068c8c8/src/main.js"></script>
 </body>
 </html>
