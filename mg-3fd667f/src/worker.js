@@ -1,12 +1,17 @@
 // Runs the simulation off the main thread, so the picture stays smooth on slow phones; when the
 // phone cannot keep up, the simulated time just runs slower.
-// Everything the screen needs per frame is prepared here (water surface, how visible the water is,
-// normals), so the main thread only copies numbers into the GPU buffers.
+// Everything the screen needs per frame is prepared here (how deep to draw the water and how visible
+// it is), so the main thread only hands small grids to the GPU, which smooths and shades them.
 import { World, YEAR } from './sim.js';
 
 const DT = 0.05;
 const RATE = 12;          // simulated seconds per real second at normal speed (0.2 s per 60 Hz frame)
-const BATCH_MS = 6;       // longest stretch of work before checking messages again
+const BATCH_MS = 12;      // longest stretch of work before checking messages again
+// Next turn of the loop without the 4 ms minimum (or worse) that browsers put on chained
+// setTimeout(0); messages from the page still get handled between turns.
+const tick = new MessageChannel();
+tick.port1.onmessage = () => loop();
+const soon = () => tick.port2.postMessage(null);
 
 let world = null, N = 0;
 let fast = false;
@@ -16,25 +21,13 @@ let lastTerrainSent = -1;
 const pool = [];          // snapshot buffers handed back by the main thread
 let wanted = false;
 let running = false;
+let lastSnap = 0;
+let perf = null;      // ?perf: step and snapshot timings in the console
 
 function buffers() {
   return pool.pop() || {
-    surf: new Float32Array(N * N), vis: new Float32Array(N * N), spd: new Float32Array(N * N),
-    nor: new Float32Array(N * N * 3),
+    dep: new Float32Array(N * N), vis: new Float32Array(N * N), spd: new Float32Array(N * N),
   };
-}
-
-function normals(out, h) {
-  for (let y = 0; y < N; y++) {
-    const r = y * N, up = y > 0 ? -N : 0, dn = y < N - 1 ? N : 0;
-    for (let x = 0; x < N; x++) {
-      const i = r + x;
-      const gx = h[x < N - 1 ? i + 1 : i] - h[x > 0 ? i - 1 : i];
-      const gy = h[i + dn] - h[i + up];
-      const l = 1 / Math.sqrt(gx * gx + 4 + gy * gy);
-      out[i * 3] = -gx * l; out[i * 3 + 1] = 2 * l; out[i * 3 + 2] = -gy * l;
-    }
-  }
 }
 
 // How much water to show in each cell.
@@ -102,20 +95,22 @@ function prepare(b) {
       const v = vis[i] + (target - vis[i]) * 0.35;
       vis[i] = v;
       b.vis[i] = v;
-      if (v <= 0.05) { b.surf[i] = H[i] - 0.3; continue; }
+      // dep: water surface relative to the ground; negative sinks a dry cell's water out of sight
+      // just under the ground: on the fine mesh the drawn edge then comes from the smooth visibility
+      // value, not from the water plane diving into the bank within a fraction of a cell
+      if (v <= 0.05) { b.dep[i] = -0.03; continue; }
       const w = slowW[i];
       // a cell with water of its own sits on its own water
-      if (m[i] > 0.05) { b.surf[i] = H[i] + Math.max(w, 0.06); continue; }
+      if (m[i] > 0.05) { b.dep[i] = Math.max(w, 0.06); continue; }
       // little water here: use the wettest neighbour's level, never far above this ground
       let lvl = -1e9;
       if (x > 0 && slowW[i - 1] > 0.01) lvl = Math.max(lvl, H[i - 1] + slowW[i - 1]);
       if (x < N - 1 && slowW[i + 1] > 0.01) lvl = Math.max(lvl, H[i + 1] + slowW[i + 1]);
       if (y > 0 && slowW[i - N] > 0.01) lvl = Math.max(lvl, H[i - N] + slowW[i - N]);
       if (y < N - 1 && slowW[i + N] > 0.01) lvl = Math.max(lvl, H[i + N] + slowW[i + N]);
-      b.surf[i] = lvl > -1e9 ? Math.min(lvl + 0.04, H[i] + 0.15) : H[i] + 0.03;
+      b.dep[i] = lvl > -1e9 ? Math.min(lvl + 0.04 - H[i], 0.15) : 0.03;
     }
   }
-  normals(b.nor, b.surf);
 }
 
 function snapshot() {
@@ -130,7 +125,7 @@ function snapshot() {
     people: world.villages.people,
     alive: world.villages.alive,
   };
-  const transfer = [b.surf.buffer, b.vis.buffer, b.spd.buffer, b.nor.buffer];
+  const transfer = [b.dep.buffer, b.vis.buffer, b.spd.buffer];
   // The ground changes slowly: send it about twice a second when it has changed.
   if (world.terrainDirty && world.steps - lastTerrainSent > 40) {
     msg.terrain = terrain();
@@ -142,9 +137,7 @@ function snapshot() {
 }
 
 function terrain() {
-  const nor = new Float32Array(N * N * 3);
-  normals(nor, world.H);
-  return { H: world.H.slice(), D: world.D.slice(), F: world.F.slice(), nor };
+  return { H: world.H.slice(), D: world.D.slice(), F: world.F.slice() };
 }
 
 function loop() {
@@ -156,11 +149,26 @@ function loop() {
   while (simClock < due && performance.now() - t0 < BATCH_MS) {
     world.step(DT);
     simClock += DT;
+    if (perf) perf.steps++;
+  }
+  if (perf) {
+    perf.busy += performance.now() - t0;
+    if (now - perf.t > 3000) {
+      postMessage({ type: "perf", text: `worker steps/s ${(perf.steps * 1000 / (now - perf.t)).toFixed(0)} (target ${(RATE * (fast ? 3 : 1) / DT).toFixed(0)}), ms/step ${(perf.busy / Math.max(1, perf.steps)).toFixed(2)}, snapshot ms ${(perf.snapMs / Math.max(1, perf.snaps)).toFixed(2)} x${perf.snaps}` });
+      perf.t = now; perf.steps = 0; perf.busy = 0; perf.snapMs = 0; perf.snaps = 0;
+    }
   }
   // Fell far behind (slow phone): stop trying to catch up and just run as fast as it can.
   if (due - simClock > 1) { wallStart = now - (simClock / rate) * 1000; }
-  if (wanted) { wanted = false; snapshot(); }
-  setTimeout(loop, simClock < due ? 0 : 4);
+  // a new picture at most 30 times a second: the screen still draws at 60, and preparing a
+  // picture costs about as much as a simulation step
+  if (wanted && now - lastSnap >= 33) {
+    wanted = false; lastSnap = now;
+    const s0 = performance.now();
+    snapshot();
+    if (perf) { perf.snapMs += performance.now() - s0; perf.snaps++; }
+  }
+  if (simClock < due) soon(); else setTimeout(loop, 4);
 }
 
 function startWorld(seed, years) {
@@ -196,7 +204,7 @@ function startWorld(seed, years) {
 
 onmessage = (e) => {
   const m = e.data;
-  if (m.type === 'init') { N = m.N; startWorld(m.seed, m.years || 0); }
+  if (m.type === 'init') { N = m.N; if (m.perf) perf = { t: performance.now(), steps: 0, busy: 0, snapMs: 0, snaps: 0 }; startWorld(m.seed, m.years || 0); }
   else if (m.type === 'new') startWorld(m.seed, 0);
   else if (m.type === 'want') { if (m.b) pool.push(m.b); wanted = true; }
   else if (m.type === 'fast') {

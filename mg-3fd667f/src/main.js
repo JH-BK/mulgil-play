@@ -9,7 +9,7 @@ const N = +(params.get('n') || (phone ? 144 : 192));
 const TOP = peakHeight(N);
 let seed = +(params.get('seed') || Math.floor(Math.random() * 1e6));
 
-const dpr = Math.min(devicePixelRatio, phone ? 1.5 : 2);
+const dpr = Math.min(devicePixelRatio, 2);
 const renderer = new THREE.WebGLRenderer({ antialias: dpr < 2, alpha: true, preserveDrawingBuffer: params.has('shot') });
 renderer.setPixelRatio(dpr);
 document.getElementById('stage').appendChild(renderer.domElement);
@@ -23,38 +23,125 @@ controls.minDistance = N * 0.25;
 controls.maxDistance = N * 5;
 controls.target.set(0, TOP * 0.25, 0);
 
-// One vertex per cell; cell (x, y) sits at world (x - c, height, y - c).
-function gridGeometry() {
-  const g = new THREE.BufferGeometry();
-  const pos = new Float32Array(N * N * 3), nor = new Float32Array(N * N * 3);
-  const c = (N - 1) / 2;
-  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    const k = (y * N + x) * 3;
-    pos[k] = x - c; pos[k + 2] = y - c; nor[k + 1] = 1;
+// ---- drawing finer than the simulation ----
+// The model runs on an N x N grid; the picture is drawn on a mesh R times finer. The grids go to
+// the GPU as small float textures, and the vertex shaders read them: ground heights are joined with
+// smooth Catmull-Rom curves (and their slopes come from the same curves), soil, silt and water are
+// blended linearly, and steep or high ground gets small crags from noise. So ridges and river banks
+// are curves instead of grid steps, and the CPU no longer rewrites vertices every frame.
+const R = +(params.get('r') || (phone ? 2 : 3));
+const C = (N - 1) / 2;
+function fineMesh() {
+  const M = (N - 1) * R + 1;
+  const pos = new Float32Array(M * M * 3);
+  for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) {
+    const k = (y * M + x) * 3;
+    pos[k] = x / R - C; pos[k + 2] = y / R - C;
   }
-  const idx = new Uint32Array((N - 1) * (N - 1) * 6);
+  const idx = new Uint32Array((M - 1) * (M - 1) * 6);
   let n = 0;
-  for (let y = 0; y < N - 1; y++) for (let x = 0; x < N - 1; x++) {
-    const a = y * N + x, b = a + 1, d = a + N, e = d + 1;
+  for (let y = 0; y < M - 1; y++) for (let x = 0; x < M - 1; x++) {
+    const a = y * M + x, b = a + 1, d = a + M, e = d + 1;
     idx[n++] = a; idx[n++] = d; idx[n++] = b; idx[n++] = b; idx[n++] = d; idx[n++] = e;
   }
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
-  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3).setUsage(THREE.DynamicDrawUsage));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   return g;
 }
+function gridTexture() {
+  const t = new THREE.DataTexture(new Float32Array(N * N), N, N, THREE.RedFormat, THREE.FloatType);
+  t.minFilter = t.magFilter = THREE.NearestFilter;
+  t.needsUpdate = true;
+  return t;
+}
+const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture() };
+function setGrid(t, data) { t.image.data.set(data); t.needsUpdate = true; }
+const gridUniforms = {
+  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F },
+  tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd },
+  uN: { value: N }, uC: { value: C }, uTop: { value: TOP }, uDetail: { value: 0.35 * N / 192 },
+};
+const NOISE = `
+  float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+  }`;
+const GRID = NOISE + `
+  uniform sampler2D tH, tSoil, tFert, tDep, tVis, tSpd;
+  uniform float uN, uC, uTop, uDetail;
+  float fetchG(sampler2D t, ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(int(uN) - 1)), 0).r; }
+  float lin(sampler2D t, vec2 g) {
+    vec2 b = floor(g), f = g - b; ivec2 i = ivec2(b);
+    return mix(mix(fetchG(t, i), fetchG(t, i + ivec2(1, 0)), f.x), mix(fetchG(t, i + ivec2(0, 1)), fetchG(t, i + ivec2(1, 1)), f.x), f.y);
+  }
+  vec4 crW(float t) { float t2 = t * t, t3 = t2 * t;
+    return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2); }
+  vec4 crD(float t) { float t2 = t * t;
+    return vec4(-1.5 * t2 + 2.0 * t - 0.5, 4.5 * t2 - 5.0 * t, -4.5 * t2 + 4.0 * t + 0.5, 1.5 * t2 - t); }
+  // Catmull-Rom height and its slope from the same 16 samples: x = height, y = d/dx, z = d/dz
+  vec3 groundCurve(vec2 g) {
+    vec2 b = floor(g), f = g - b; ivec2 i = ivec2(b);
+    vec4 wx = crW(f.x), wy = crW(f.y), dx = crD(f.x), dy = crD(f.y);
+    vec3 s = vec3(0.0);
+    for (int y = 0; y < 4; y++) {
+      vec4 row = vec4(fetchG(tH, i + ivec2(-1, y - 1)), fetchG(tH, i + ivec2(0, y - 1)),
+                      fetchG(tH, i + ivec2(1, y - 1)), fetchG(tH, i + ivec2(2, y - 1)));
+      float rw = dot(row, wx), rd = dot(row, dx);
+      s += vec3(rw * wy[y], rd * wy[y], rw * dy[y]);
+    }
+    return s;
+  }
+  float crag(vec2 g) { return vnoise(g * 0.8) * 0.5 + vnoise(g * 1.9 + 7.3) * 0.32 + vnoise(g * 4.1 + 3.1) * 0.18 - 0.5; }
+  // ground height with crags on steep or high ground, none where water is drawn
+  vec4 groundAt(vec2 g, out float soil, out float fert) {
+    vec3 c = groundCurve(g);
+    soil = lin(tSoil, g); fert = lin(tFert, g);
+    float slope = length(c.yz);
+    float rocky = max(smoothstep(0.4, 1.1, slope), smoothstep(0.55, 0.9, c.x / uTop));
+    rocky = max(rocky, 1.0 - smoothstep(0.012, 0.04, soil));
+    float amp = uDetail * rocky * (1.0 - smoothstep(0.0, 0.08, lin(tVis, g)));
+    float e = 0.15;
+    float n0 = crag(g), nx = crag(g + vec2(e, 0.0)), nz = crag(g + vec2(0.0, e));
+    return vec4(c.x + amp * n0, c.y + amp * (nx - n0) / e, c.z + amp * (nz - n0) / e, rocky);
+  }`;
+// Both looks share these vertex shaders; only the colouring differs.
+const TERRAIN_VS = GRID + `
+  varying float vH, vSoil, vFert, vDist; varying vec3 vN; varying vec2 vXZ;
+  void main() {
+    vec2 g = position.xz + uC;
+    float soil, fert;
+    vec4 h = groundAt(g, soil, fert);
+    vec3 p = vec3(position.x, h.x, position.z);
+    vH = h.x; vSoil = soil; vFert = fert; vXZ = position.xz;
+    vN = normalize(vec3(-h.y, 1.0, -h.z));
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    vDist = length(mv.xyz);
+    gl_Position = projectionMatrix * mv;
+  }`;
+const WATER_VS = GRID + `
+  varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
+  void main() {
+    vec2 g = position.xz + uC;
+    vec3 c = groundCurve(g);
+    float e = 0.5;
+    float d0 = lin(tDep, g), dx = lin(tDep, g + vec2(e, 0.0)), dz = lin(tDep, g + vec2(0.0, e));
+    vec3 p = vec3(position.x, c.x + d0, position.z);
+    vW = lin(tVis, g); vS = lin(tSpd, g); vPos = p;
+    vN = normalize(vec3(-(c.y + (dx - d0) / e), 1.0, -(c.z + (dz - d0) / e)));
+    vec4 wp = modelMatrix * vec4(p, 1.0);
+    vView = normalize(cameraPosition - wp.xyz);
+    vec4 mv = viewMatrix * wp;
+    vDist = length(mv.xyz);
+    gl_Position = projectionMatrix * mv;
+  }`;
 
 const LIGHT = new THREE.Vector3(-0.55, 0.7, -0.45).normalize();
 
 const terrainMat = new THREE.ShaderMaterial({
-  uniforms: { uMaxH: { value: TOP }, uContour: { value: 2.5 * N / 192 }, uLight: { value: LIGHT } },
-  vertexShader: `
-    attribute float aSoil; attribute float aFert;
-    varying float vH, vSoil, vFert; varying vec3 vN;
-    void main() {
-      vH = position.y; vN = normal; vSoil = aSoil; vFert = aFert;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }`,
+  uniforms: { ...gridUniforms, uMaxH: { value: TOP }, uContour: { value: 2.5 * N / 192 }, uLight: { value: LIGHT } },
+  vertexShader: TERRAIN_VS,
   fragmentShader: `
     uniform float uMaxH, uContour; uniform vec3 uLight;
     varying float vH, vSoil, vFert; varying vec3 vN;
@@ -78,16 +165,8 @@ const terrainMat = new THREE.ShaderMaterial({
 
 const waterMat = new THREE.ShaderMaterial({
   transparent: true,
-  uniforms: { uLight: { value: LIGHT }, uTime: { value: 0 } },
-  vertexShader: `
-    attribute float aW; attribute float aS;
-    varying float vW, vS; varying vec3 vN, vView, vPos;
-    void main() {
-      vW = aW; vS = aS; vN = normal; vPos = position;
-      vec4 wp = modelMatrix * vec4(position, 1.0);
-      vView = normalize(cameraPosition - wp.xyz);
-      gl_Position = projectionMatrix * viewMatrix * wp;
-    }`,
+  uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 } },
+  vertexShader: WATER_VS,
   fragmentShader: `
     uniform vec3 uLight; uniform float uTime;
     varying float vW, vS; varying vec3 vN, vView, vPos;
@@ -111,27 +190,13 @@ const waterMat = new THREE.ShaderMaterial({
 // ground, forest higher up, alpine grass, grey rock on steep slopes and where the soil is thin,
 // snow above a snowline that drops in winter, lusher green on fresh flood silt, a light haze with
 // distance. A little value noise breaks up flat colour.
-const NOISE = `
-  float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-  float vnoise(vec2 p) {
-    vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
-  }`;
 const SKY = new THREE.Color(0xdce9ef);
 const naturalTerrainMat = new THREE.ShaderMaterial({
   uniforms: {
-    uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
+    ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
     uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N },
   },
-  vertexShader: `
-    attribute float aSoil; attribute float aFert;
-    varying float vH, vSoil, vFert, vDist; varying vec3 vN; varying vec2 vXZ;
-    void main() {
-      vH = position.y; vN = normal; vSoil = aSoil; vFert = aFert; vXZ = position.xz;
-      vec4 mv = modelViewMatrix * vec4(position, 1.0);
-      vDist = length(mv.xyz);
-      gl_Position = projectionMatrix * mv;
-    }`,
+  vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
     uniform float uMaxH, uSnow, uScale; uniform vec3 uLight, uSky; uniform vec2 uFog;
     varying float vH, vSoil, vFert, vDist; varying vec3 vN; varying vec2 vXZ;
@@ -139,6 +204,12 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       vec3 n = normalize(vN);
       float t = clamp(vH / uMaxH, 0.0, 1.0);
       float slope = 1.0 - n.y;                       // 0 flat, ~0.3 at 45 degrees
+      // fine bumps in the shading on rough ground, smaller than the mesh can show
+      vec2 fq = vXZ * uScale * 1.3;
+      float b0 = vnoise(fq), bx = vnoise(fq + vec2(0.3, 0.0)), bz = vnoise(fq + vec2(0.0, 0.3));
+      float rough = smoothstep(0.15, 0.4, slope) + (1.0 - smoothstep(0.012, 0.04, vSoil));
+      float near = 1.0 - smoothstep(uFog.x * 0.5, uFog.x * 1.2, vDist); // fade before it shimmers
+      n = normalize(n + vec3(b0 - bx, 0.0, b0 - bz) * 0.6 * min(rough, 1.0) * near);
       vec2 q = vXZ * uScale;
       float nz = vnoise(q * 0.12) * 0.6 + vnoise(q * 0.5) * 0.4;
       vec3 meadow = vec3(0.70, 0.80, 0.50), lush = vec3(0.50, 0.72, 0.36);
@@ -162,18 +233,8 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
 });
 const naturalWaterMat = new THREE.ShaderMaterial({
   transparent: true,
-  uniforms: { uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) } },
-  vertexShader: `
-    attribute float aW; attribute float aS;
-    varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
-    void main() {
-      vW = aW; vS = aS; vN = normal; vPos = position;
-      vec4 wp = modelMatrix * vec4(position, 1.0);
-      vView = normalize(cameraPosition - wp.xyz);
-      vec4 mv = viewMatrix * wp;
-      vDist = length(mv.xyz);
-      gl_Position = projectionMatrix * mv;
-    }`,
+  uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) } },
+  vertexShader: WATER_VS,
   fragmentShader: `
     uniform vec3 uLight, uSky; uniform float uTime; uniform vec2 uFog;
     varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
@@ -193,14 +254,10 @@ const naturalWaterMat = new THREE.ShaderMaterial({
     }`,
 });
 
-const terrainGeo = gridGeometry();
-terrainGeo.setAttribute('aSoil', new THREE.BufferAttribute(new Float32Array(N * N), 1).setUsage(THREE.DynamicDrawUsage));
-terrainGeo.setAttribute('aFert', new THREE.BufferAttribute(new Float32Array(N * N), 1).setUsage(THREE.DynamicDrawUsage));
-const waterGeo = gridGeometry();
-waterGeo.setAttribute('aW', new THREE.BufferAttribute(new Float32Array(N * N), 1).setUsage(THREE.DynamicDrawUsage));
-waterGeo.setAttribute('aS', new THREE.BufferAttribute(new Float32Array(N * N), 1).setUsage(THREE.DynamicDrawUsage));
-const terrain = new THREE.Mesh(terrainGeo, terrainMat);
-const water = new THREE.Mesh(waterGeo, waterMat);
+const mesh = fineMesh();
+const terrain = new THREE.Mesh(mesh, terrainMat);
+const water = new THREE.Mesh(mesh, waterMat);
+terrain.frustumCulled = water.frustumCulled = false; // heights come from the GPU
 water.renderOrder = 1;
 scene.add(terrain, water);
 
@@ -375,23 +432,12 @@ let springsKey = '';
 
 function useTerrain(t) {
   groundH = t.H;
-  const pos = terrainGeo.attributes.position.array;
-  for (let i = 0; i < N * N; i++) pos[i * 3 + 1] = t.H[i];
-  terrainGeo.attributes.normal.array.set(t.nor);
-  terrainGeo.attributes.aSoil.array.set(t.D);
-  terrainGeo.attributes.aFert.array.set(t.F);
-  for (const k of ['position', 'normal', 'aSoil', 'aFert']) terrainGeo.attributes[k].needsUpdate = true;
-  terrainGeo.computeBoundingSphere();
+  setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F);
 }
 
 function useSnapshot(m) {
   const b = m.b;
-  const pos = waterGeo.attributes.position.array;
-  for (let i = 0; i < N * N; i++) pos[i * 3 + 1] = b.surf[i];
-  waterGeo.attributes.normal.array.set(b.nor);
-  waterGeo.attributes.aW.array.set(b.vis);
-  waterGeo.attributes.aS.array.set(b.spd);
-  for (const k of ['position', 'normal', 'aW', 'aS']) waterGeo.attributes[k].needsUpdate = true;
+  setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd);
   if (m.terrain) useTerrain(m.terrain);
   drawClouds(m.clouds);
   drawVillages(m.villages);
@@ -402,7 +448,7 @@ function useSnapshot(m) {
   const key = m.springs.join(';');
   if (key !== springsKey) { springsKey = key; rebuildSprings(m.springs); }
   // hand the buffers back so the worker can reuse them, and ask for the next picture
-  worker.postMessage({ type: 'want', b }, [b.surf.buffer, b.vis.buffer, b.spd.buffer, b.nor.buffer]);
+  worker.postMessage({ type: 'want', b }, [b.dep.buffer, b.vis.buffer, b.spd.buffer]);
 }
 
 worker.onmessage = (e) => {
@@ -414,6 +460,7 @@ worker.onmessage = (e) => {
     u.searchParams.set('seed', seed);
     history.replaceState(null, '', u);
   } else if (m.type === 'terrain') useTerrain(m.terrain);
+  else if (m.type === 'perf') console.log(m.text);
   else if (m.type === 'progress') ui.clock.textContent = `${m.year}년까지 계산 중`;
   else if (m.type === 'snap') {
     if (pending) worker.postMessage({ type: 'want', b: pending.b }); // drop an undrawn picture
@@ -446,7 +493,7 @@ const ui = {
 // ---- look: natural (default) or the original simulation style ----
 const looks = {
   natural: { terrain: naturalTerrainMat, water: naturalWaterMat, bg: null, slab: 0x7a6a55, day: 1,
-    road: { color: 0xb59e78, opacity: 0.75, blending: THREE.NormalBlending }, cloud: [0xffffff, 0.2], other: 'sim', label: '시뮬레이션' },
+    road: { color: 0xb59e78, opacity: 0.75, blending: THREE.NormalBlending }, cloud: [0xffffff, 0.1], other: 'sim', label: '시뮬레이션' },
   sim: { terrain: terrainMat, water: waterMat, bg: new THREE.Color(0x040a18), slab: 0x0a1a3a, day: 0,
     road: { color: 0xffa040, opacity: 0.28, blending: THREE.AdditiveBlending }, cloud: [0xdfeeff, 0.11], other: 'natural', label: '자연' },
 };
@@ -501,14 +548,39 @@ const release = (e) => {
 renderer.domElement.addEventListener('pointerup', release);
 renderer.domElement.addEventListener('pointercancel', release);
 
+// The mesh gets its heights on the GPU, so a tap is found by walking along the view ray over the
+// height grid until it dips below the ground, then narrowing down where it crossed.
+function heightAt(wx, wz) {
+  const gx = Math.min(N - 1.001, Math.max(0, wx + C)), gz = Math.min(N - 1.001, Math.max(0, wz + C));
+  const ix = gx | 0, iz = gz | 0, fx = gx - ix, fz = gz - iz, k = iz * N + ix;
+  return groundH[k] * (1 - fx) * (1 - fz) + groundH[k + 1] * fx * (1 - fz) + groundH[k + N] * (1 - fx) * fz + groundH[k + N + 1] * fx * fz;
+}
+function groundHit(ray) {
+  const o = ray.origin, d = ray.direction, step = 0.5, far = N * 8;
+  let prev = 0;
+  for (let t = 0; t < far; t += step) {
+    const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
+    if (Math.abs(x) > C || Math.abs(z) > C) { prev = t; continue; }
+    if (y <= heightAt(x, z)) {
+      let a = prev, b = t;
+      for (let k = 0; k < 20; k++) {
+        const m = (a + b) / 2;
+        if (o.y + d.y * m <= heightAt(o.x + d.x * m, o.z + d.z * m)) b = m; else a = m;
+      }
+      return new THREE.Vector3(o.x + d.x * b, o.y + d.y * b, o.z + d.z * b);
+    }
+    prev = t;
+  }
+  return null;
+}
+
 function tapAt(cx, cy) {
   const r = renderer.domElement.getBoundingClientRect();
   const p = new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
   raycaster.setFromCamera(p, camera);
-  const hit = raycaster.intersectObject(terrain)[0];
+  const hit = groundHit(raycaster.ray);
   if (!hit) return;
-  const c = (N - 1) / 2;
-  const x = Math.round(hit.point.x + c), y = Math.round(hit.point.z + c);
+  const x = Math.round(hit.x + C), y = Math.round(hit.z + C);
   if (x < 2 || y < 2 || x > N - 3 || y > N - 3) return;
   worker.postMessage({ type: 'spring', x, y });
   ui.hint.classList.add('gone');
@@ -551,7 +623,7 @@ if (params.has('zoom')) {
 if (params.has('clean')) document.body.classList.add('clean');
 
 // ?years=30 runs 30 years before showing; ?demo=3 puts 3 springs on high ground.
-worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0) });
+worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0), perf: params.has('perf') });
 if (params.has('demo')) {
   worker.postMessage({ type: 'demo', count: +params.get('demo') || 3 });
   ui.hint.classList.add('gone');
