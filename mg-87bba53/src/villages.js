@@ -358,7 +358,11 @@ export class Villages {
   useLand(v, dy) {
     const { N, T } = this.w;
     const k = this.k;
-    const rf = (1.5 + Math.sqrt(v.pop) * 0.25) * k, rw = rf * 2.6;
+    // fields: about 20 ha for 100 people (old farming villages needed 0.2-0.3 ha a head); fuel and
+    // timber from the woods around, about 2 t of wood a head a year (ondol heating), which is about
+    // a tenth of a cell's standing wood (a full cell holds about 25 t). With less than that the
+    // woods around a village barely thinned, where real villages left their hills bare.
+    const rf = (1.5 + Math.sqrt(v.pop) * 0.4) * k, rw = rf * 2.6;
     const r = Math.ceil(rw);
     let stock = 0;
     const ring = [];
@@ -368,7 +372,7 @@ export class Villages {
       if (d <= rf) T[i] *= Math.max(0, 1 - 0.8 * dy);
       else if (d <= rw) { stock += T[i]; ring.push(i); }
     }
-    const need = 0.05 * v.pop * dy * k * k;
+    const need = 0.1 * v.pop * dy * k * k;
     if (stock > 0) {
       const take = Math.min(1, need / stock);
       for (const i of ring) T[i] -= T[i] * take;

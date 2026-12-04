@@ -377,11 +377,11 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
   uniforms: {
     ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
     uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N }, ...cloudUniforms,
-    uTreeC: { value: new THREE.Vector2() }, uTreeR: { value: 0 }, tObjShadow: { value: null },
+    uTreeC: { value: new THREE.Vector2() }, uTreeR: { value: 0 }, tObjShadow: { value: null }, tRoad: { value: null },
   },
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
-    uniform float uMaxH, uSnow, uScale, uN, uC, uTreeR; uniform vec2 uTreeC; uniform sampler2D tVis, tLine, tObjShadow;
+    uniform float uMaxH, uSnow, uScale, uN, uC, uTreeR; uniform vec2 uTreeC; uniform sampler2D tVis, tLine, tObjShadow, tRoad;
     ` + WATER_AT + CLOUD_FN + ` uniform vec3 uLight, uSky; uniform vec2 uFog;
     varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
@@ -460,6 +460,13 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       col = mix(col, vec3(0.62, 0.61, 0.58), dam * 0.9);
       // ground along the water is damp: darker and a little greener, so the shore blends in
       col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.05, 0.15, wetF));
+      // a dirt track: worn earth, paler wheel ruts, grass at the edges
+      vec2 ruv = (vXZ + uC) / (uN - 1.0);
+      float road = texture2D(tRoad, ruv).a;
+      if (road > 0.01) {
+        vec3 dirt = vec3(0.66, 0.58, 0.45) * (0.88 + 0.22 * vnoise(vXZ * uScale * 30.0));
+        col = mix(col, dirt, smoothstep(0.05, 0.6, road) * 0.9);
+      }
       // right at the water's edge: wet earth and gravel
       float bank = smoothstep(0.03, 0.062, wetF) * (1.0 - smoothstep(0.066, 0.075, wetF));
       col = mix(col, vec3(0.42, 0.40, 0.33) * (0.85 + 0.3 * vnoise(vXZ * uScale * 9.0)), bank * 0.75);
@@ -521,7 +528,7 @@ const naturalWaterMat = new THREE.ShaderMaterial({
         float along = dot(gw, down) * 192.0 / uN, across = sw.x * 192.0 / uN;
         float run = uTime * (0.5 + 0.9 * fast);
         float rip = vnoise(vec2(along * 1.6 - run, across * 7.0)) * 0.6 + vnoise(vec2(along * 3.7 - run * 1.6, across * 13.0)) * 0.4;
-        vec3 deep = vec3(0.13, 0.34, 0.42), shallow = vec3(0.40, 0.60, 0.58);
+        vec3 deep = vec3(0.1, 0.29, 0.37), shallow = vec3(0.33, 0.53, 0.52);
         vec3 rc = mix(deep, shallow, smoothstep(0.15, 1.0, rel));
         rc += (smoothstep(0.55, 0.85, rip) * 0.12 - 0.03) * (1.0 - rel * 0.7);
         col = mix(col, rc, 0.85);
@@ -559,14 +566,17 @@ scene.add(terrain, water);
 // looked like blisters up close.
 const CANOPY_H = 25 * (N / 192) / (1500 / 42);   // 25 m in cells
 const CANOPY_FN = `
-  uniform float uCanopy, uScale;
+  uniform float uCanopy, uScale; uniform sampler2D tRoad;
   // how much of a full canopy stands here (0 open ground, 1 closed wood): the forest cover with the
   // same noisy edge as the ground colour, none on drawn water
   float canopyAt(vec2 g, vec2 xz) {
     vec2 q = xz * uScale;
     float nz = vnoise(q * 0.12) * 0.6 + vnoise(q * 0.5) * 0.4;
     float edgeN = vnoise(q * 1.7) * 0.6 + vnoise(q * 4.3) * 0.4;
-    float fv = lin(tTree, g) + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.03, 0.08, waterAt(g)) * 1.5;
+    // the wood opens over drawn water, along streams (a bank a few metres wide) and along roads
+    float road = texture2D(tRoad, g / (uN - 1.0)).a;
+    float fv = lin(tTree, g) + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.03, 0.08, waterAt(g)) * 1.5
+      - smoothstep(-0.07, 0.02, lineAt(g)) * 1.5 - smoothstep(0.02, 0.3, road) * 1.5;
     return smoothstep(0.44, 0.6, fv);
   }
   // big clumps of crowns, in the shape
@@ -579,7 +589,7 @@ const CANOPY_FN = `
 const canopyMat = new THREE.ShaderMaterial({
   uniforms: { ...gridUniforms, ...cloudUniforms, uCanopy: { value: CANOPY_H }, uScale: { value: 192 / N },
     uLight: { value: LIGHT }, uSky: { value: SKY }, uFog: naturalTerrainMat.uniforms.uFog, uMaxH: { value: TOP },
-    tObjShadow: naturalTerrainMat.uniforms.tObjShadow },
+    tObjShadow: naturalTerrainMat.uniforms.tObjShadow, tRoad: naturalTerrainMat.uniforms.tRoad },
   vertexShader: GRID + CANOPY_FN + `
     varying float vThick, vAlt, vDist; varying vec2 vXZ; varying vec3 vN;
     void main() {
@@ -1072,7 +1082,7 @@ function objectMaterial(part) {
             col *= (0.7 + 0.32 * tile) * (0.92 + 0.16 * hash(vec2(row, floor(p.x * 18.0 + row * 0.5))));
           }
           col *= mix(0.8, 1.0, smoothstep(0.0, 0.06, down));      // the ridge
-        #else
+        #elif PART == 2
           if (vLeaf > 0.5) {
             float c1 = vnoise(p.xz * 11.0 + p.y * 7.0) * 0.6 + vnoise(vec2(p.x + p.z, p.y) * 24.0) * 0.4;
             col *= 0.66 + 0.5 * c1;                                 // clumps of leaves
@@ -1082,6 +1092,9 @@ function objectMaterial(part) {
           } else {
             col *= 0.8 + 0.3 * vnoise(vec2(atan(p.x, p.z) * 3.0, p.y * 40.0));
           }
+        #else
+          // a bridge: weathered planks laid across, darker in the gaps
+          col = vec3(0.5, 0.39, 0.28) * (0.8 + 0.2 * smoothstep(0.08, 0.16, fract(p.x * 14.0))) * (0.88 + 0.24 * vnoise(p.xz * vec2(14.0, 3.0)));
         #endif
         float d = clamp((dot(n, uLight) + wrap) / (1.0 + wrap), 0.0, 1.0);
         vec3 lit = col * (0.46 + 0.72 * d) + vec3(0.03, 0.05, 0.08) * max(n.y, 0.0);
@@ -1120,8 +1133,18 @@ const houseGroup = new THREE.Group();
 houseGroup.add(bodies, roofs);
 scene.add(houseGroup);
 // bridges where a road crosses a stream: a plank deck from bank to bank
-const bridgeGeo = new THREE.BoxGeometry(1, 0.1, 1).translate(0, -0.05, 0);
-const bridges = new THREE.InstancedMesh(bridgeGeo, new THREE.MeshLambertMaterial({ color: 0x8a6d4c }), 400);
+// a plank deck (unit length along x, unit width along z) with a low rail on each side
+const bridgeGeo = (() => {
+  const parts = [new THREE.BoxGeometry(1, 0.14, 1).translate(0, -0.07, 0),
+    new THREE.BoxGeometry(1, 0.22, 0.08).translate(0, 0.11, 0.46), new THREE.BoxGeometry(1, 0.22, 0.08).translate(0, 0.11, -0.46)];
+  const pos = [], nrm = [];
+  for (const g of parts) { const ng = g.toNonIndexed(); pos.push(...ng.attributes.position.array); nrm.push(...ng.attributes.normal.array); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  return g;
+})();
+const bridges = new THREE.InstancedMesh(bridgeGeo, objectMaterial(3), 400);
 bridges.count = 0;
 bridges.frustumCulled = false;
 scene.add(bridges);
@@ -1246,7 +1269,7 @@ function drawFields(alive) {
     const [gx, gz] = slopeAt(x, y), gl = Math.hypot(gx, gz) || 1;
     const reach = (a) => (0.8 + 0.22 * Math.sin(2 * a + p1) + 0.15 * Math.sin(3 * a + p2) + 0.1 * Math.sin(5 * a + p3))
       * (1 - 0.35 * (Math.cos(a) * gx + Math.sin(a) * gz) / gl);
-    const rf = (1.5 + Math.sqrt(pop) * 0.25) * k * 1.4, r = Math.ceil(rf * 1.5);
+    const rf = (1.5 + Math.sqrt(pop) * 0.4) * k * 1.1, r = Math.ceil(rf * 1.5);
     for (let yy = y - r; yy <= y + r; yy++) for (let xx = x - r; xx <= x + r; xx++) {
       if (xx < 1 || yy < 1 || xx > N - 2 || yy > N - 2) continue;
       const d = Math.hypot(xx - x, yy - y) / (rf * reach(Math.atan2(yy - y, xx - x)));
@@ -1336,56 +1359,156 @@ function drawVillages(list) {
   lightGeo.setAttribute('aRoof', new THREE.Float32BufferAttribute(roof, 3));
   lightGeo.setAttribute('aFoot', new THREE.Float32BufferAttribute(foot, 1));
   drawFields(list.filter((v) => !v[4]));
-  // roads: each living village to its nearest living neighbour within reach, draped on the ground
-  const alive = list.filter((v) => !v[4]);
-  const seg = [], done = new Set(), bridgeList = [];
-  for (const v of alive) {
-    let best = null, bd = 30 * k;
-    for (const u of alive) {
-      if (u === v) continue;
-      const d = Math.hypot(u[1] - v[1], u[2] - v[2]);
-      if (d < bd) { bd = d; best = u; }
-    }
-    if (!best) continue;
-    const id = v[0] < best[0] ? `${v[0]}-${best[0]}` : `${best[0]}-${v[0]}`;
-    if (done.has(id)) continue;
-    done.add(id);
-    // a road may bridge a stream (two cells of water at most) but does not cross a lake or a
-    // wide river
-    const steps = Math.ceil(bd);
-    let run = 0, longest = 0;
-    for (let t = 0; t <= steps; t++) {
-      const x = v[1] + (best[1] - v[1]) * t / steps, y = v[2] + (best[2] - v[2]) * t / steps;
-      run = wet(x, y) ? run + 1 : 0;
-      if (run > longest) longest = run;
-    }
-    if (longest > 2 * Math.max(1, k * 1.4)) continue;
-    // draw the road on dry ground; where it crosses water, a bridge from the last dry point to
-    // the next one, level with the higher bank
-    let px = v[1], py = v[2], dryX = px, dryY = py, inWater = false;
-    for (let t = 1; t <= steps; t++) {
-      const nx = v[1] + (best[1] - v[1]) * t / steps, ny = v[2] + (best[2] - v[2]) * t / steps;
-      const w = wet(nx, ny);
-      if (!w && !inWater) seg.push(px - c, ground(px, py) + 0.25, py - c, nx - c, ground(nx, ny) + 0.25, ny - c);
-      if (w && !inWater) { inWater = true; dryX = px; dryY = py; }
-      if (!w && inWater) {
-        inWater = false;
-        // a bridge only where the road crosses the water fairly straight: one running along a
-        // stream would be a long plank lying down the stream
-        if (bridgeList.length < 400 && Math.hypot(nx - dryX, ny - dryY) <= 1.8 * Math.max(1, k)) bridgeList.push([dryX, dryY, nx, ny]);
+  // roads: each living village to its nearest living neighbour within reach (see buildRoads)
+  buildRoads(list.filter((v) => !v[4]));
+}
+
+// ---- roads and bridges ----
+// A road between two villages takes the cheapest way over the land (A* search on the grid, eight
+// directions). A step costs its length times 1 + (grade / 12%)^2, so a road climbs at a gentle
+// grade where it can and winds along the contours instead of going straight up a slope (old roads
+// were laid out the same way: carts and pack animals manage about a tenth). Water adds the cost of
+// a bridge per cell, so a road crosses a stream once, where it is narrow, and goes round lakes.
+// The way found (cell to cell) is smoothed (Chaikin's corner cutting, twice) and drawn on the
+// ground as a dirt track (the natural look; the forest opens along it) or as a faint line (the
+// simulation look). Where it crosses water, a plank bridge with rails spans from bank to bank.
+// Roads are worked out again only when the villages change, or every 20 seconds as the land does.
+let roadKey = '', roadAt = 0, roadPaths = [];
+function roadSearch(ax, ay, bx, by) {
+  const k = N / 192, margin = Math.round(14 * k);
+  const x0 = Math.max(1, Math.min(ax, bx) - margin), x1 = Math.min(N - 2, Math.max(ax, bx) + margin);
+  const y0 = Math.max(1, Math.min(ay, by) - margin), y1 = Math.min(N - 2, Math.max(ay, by) + margin);
+  const W = x1 - x0 + 1, Hh = y1 - y0 + 1, n = W * Hh;
+  const g = new Float32Array(n).fill(Infinity), from = new Int32Array(n).fill(-1), shut = new Uint8Array(n);
+  const heap = [];   // [f, node], a binary heap on f
+  const push = (f, v) => {
+    heap.push([f, v]);
+    for (let i = heap.length - 1; i > 0;) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; }
+  };
+  const pop = () => {
+    const top = heap[0], last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      for (let i = 0; ;) {
+        const l = 2 * i + 1, r = l + 1;
+        let m = i;
+        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        if (m === i) break;
+        [heap[m], heap[i]] = [heap[i], heap[m]]; i = m;
       }
-      px = nx; py = ny;
+    }
+    return top;
+  };
+  const start = (ay - y0) * W + (ax - x0), goal = (by - y0) * W + (bx - x0);
+  g[start] = 0; push(Math.hypot(bx - ax, by - ay), start);
+  const steps = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]];
+  while (heap.length) {
+    const [, v] = pop();
+    if (v === goal) break;
+    if (shut[v]) continue;
+    shut[v] = 1;
+    const vx = v % W, vy = (v - vx) / W, gi = (vy + y0) * N + vx + x0;
+    for (const [dx, dy, len] of steps) {
+      const nx = vx + dx, ny = vy + dy;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= Hh) continue;
+      const u = ny * W + nx, gj = (ny + y0) * N + nx + x0;
+      if (shut[u]) continue;
+      const grade = Math.abs(groundH[gj] - groundH[gi]) / len;   // rise over run (both in cells)
+      let c = len * (1 + (grade / 0.12) ** 2);
+      const wv = waterSeen[gj];
+      if (wv > 0.07) c += wv > 0.3 ? 40 : 8;                     // a bridge; wide water is avoided
+      const ng = g[v] + c;
+      if (ng < g[u]) { g[u] = ng; from[u] = v; push(ng + Math.hypot(bx - nx - x0, by - ny - y0), u); }
     }
   }
+  if (!isFinite(g[goal])) return null;
+  const pts = [];
+  for (let v = goal; v >= 0; v = from[v]) pts.push([(v % W) + x0, ((v / W) | 0) + y0]);
+  pts.reverse();
+  // smooth: Chaikin's corner cutting, twice
+  let q = pts;
+  for (let it = 0; it < 2; it++) {
+    const out = [q[0]];
+    for (let i = 0; i + 1 < q.length; i++) {
+      const [x0p, y0p] = q[i], [x1p, y1p] = q[i + 1];
+      out.push([0.75 * x0p + 0.25 * x1p, 0.75 * y0p + 0.25 * y1p], [0.25 * x0p + 0.75 * x1p, 0.25 * y0p + 0.75 * y1p]);
+    }
+    out.push(q[q.length - 1]);
+    q = out;
+  }
+  return q;
+}
+const ROAD_S = SH_S;
+const roadCanvas = document.createElement('canvas');
+roadCanvas.width = roadCanvas.height = ROAD_S;
+const roadCtx = roadCanvas.getContext('2d');
+const roadTex = new THREE.CanvasTexture(roadCanvas);
+roadTex.flipY = false;
+naturalTerrainMat.uniforms.tRoad.value = roadTex;
+function buildRoads(alive) {
+  const k = N / 192, c = (N - 1) / 2;
+  const key = alive.map((v) => `${v[0]}:${v[1]}:${v[2]}`).join(';');
+  if (key !== roadKey || performance.now() - roadAt > 20000) {
+    roadKey = key; roadAt = performance.now();
+    roadPaths = [];
+    const done = new Set();
+    for (const v of alive) {
+      let best = null, bd = 30 * k;
+      for (const u of alive) {
+        if (u === v) continue;
+        const d = Math.hypot(u[1] - v[1], u[2] - v[2]);
+        if (d < bd) { bd = d; best = u; }
+      }
+      if (!best) continue;
+      const id = v[0] < best[0] ? `${v[0]}-${best[0]}` : `${best[0]}-${v[0]}`;
+      if (done.has(id)) continue;
+      done.add(id);
+      const path = roadSearch(v[1], v[2], best[1], best[2]);
+      if (path) roadPaths.push(path);
+    }
+  }
+  const wetAt = (x, y) => waterSeen[Math.min(N - 1, Math.max(0, Math.round(y))) * N + Math.min(N - 1, Math.max(0, Math.round(x)))] > 0.07;
+  // the track on the ground, with gaps where bridges carry it
+  const ctx = roadCtx, sc = ROAD_S / (N - 1), cellM = 1500 / 42 / k;
+  ctx.clearRect(0, 0, ROAD_S, ROAD_S);
+  ctx.strokeStyle = '#fff'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(1.5, (7 / cellM) * sc);   // about 7 m wide (drawn a little wide, like the houses)
+  const seg = [], bridgeList = [];
+  for (const path of roadPaths) {
+    let open = false, dry = null;
+    for (let i = 0; i < path.length; i++) {
+      const [x, y] = path[i], w = wetAt(x, y);
+      if (!w) {
+        if (!open) { ctx.beginPath(); ctx.moveTo(x * sc, y * sc); open = true; } else ctx.lineTo(x * sc, y * sc);
+        if (dry && dry.wet) {
+          // just back on dry land: a bridge from the last dry point to here
+          if (Math.hypot(x - dry.x, y - dry.y) <= 2.5 * Math.max(1, k) && bridgeList.length < 400) bridgeList.push([dry.x, dry.y, x, y]);
+        }
+        dry = { x, y, wet: false };
+        if (i > 0) {
+          const [px, py] = path[i - 1];
+          if (!wetAt(px, py)) seg.push(px - c, surfaceAt(px, py)[0] + 0.2, py - c, x - c, surfaceAt(x, y)[0] + 0.2, y - c);
+        }
+      } else {
+        if (open) { ctx.stroke(); open = false; }
+        if (dry) dry.wet = true;
+      }
+    }
+    if (open) ctx.stroke();
+  }
+  roadTex.needsUpdate = true;
   roads.geometry.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+  roads.visible = look !== 'natural';
+  // bridges: a deck from bank to bank, level with the higher bank
   const bm = new THREE.Matrix4(), bq = new THREE.Quaternion(), bp = new THREE.Vector3(), bs = new THREE.Vector3(), yAxis = new THREE.Vector3(0, 1, 0);
   bridges.count = 0;
   for (const [x0, y0, x1, y1] of bridgeList) {
     const len = Math.hypot(x1 - x0, y1 - y0);
-    const top = Math.max(ground(x0, y0), ground(x1, y1)) + 0.25;
+    const top = Math.max(surfaceAt(x0, y0)[0], surfaceAt(x1, y1)[0]) + 0.08 * k;
     bq.setFromAxisAngle(yAxis, -Math.atan2(y1 - y0, x1 - x0));
     bp.set((x0 + x1) / 2 - c, top, (y0 + y1) / 2 - c);
-    bs.set(len + 0.4 * k, 1, 0.55 * k);
+    bs.set(len + 0.5 * k, 0.6 * k, (8 / cellM) * 1.0);
     bm.compose(bp, bq, bs);
     bridges.setMatrixAt(bridges.count++, bm);
   }
@@ -1706,6 +1829,7 @@ function applyLook(name) {
   lightMat.depthWrite = !!L.day;
   lightMat.needsUpdate = true;
   roadMat.color.setHex(L.road.color);
+  roads.visible = !L.day;   // the natural look draws roads on the ground
   roadMat.opacity = L.road.opacity;
   roadMat.blending = L.road.blending;
   roadMat.needsUpdate = true;
