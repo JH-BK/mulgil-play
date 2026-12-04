@@ -189,21 +189,122 @@ const WATER_VS = GRID + `
   }`;
 
 const LIGHT = new THREE.Vector3(-0.55, 0.7, -0.45).normalize();
-// cloud shadows: up to 16 clouds (world x, z, radius, strength), filled in each frame (see clouds)
-const MAX_SHADOWS = 16;
-const cloudShadows = { value: Array.from({ length: MAX_SHADOWS }, () => new THREE.Vector4(0, 0, 0, 0)) };
-// darkening under the clouds, for the natural-look fragment shaders (world x, z in vXZ)
-const SHADOW_FN = `
-  uniform vec4 uShadows[${MAX_SHADOWS}];
-  float cloudShade(vec2 xz) {
-    float s = 0.0;
-    for (int i = 0; i < ${MAX_SHADOWS}; i++) {
-      vec4 c = uShadows[i];
-      if (c.w <= 0.0) continue;
-      float d = length(xz - c.xy) / c.z;
-      s = max(s, c.w * (1.0 - smoothstep(0.35, 1.0, d)));
+// ---- volumetric clouds: data shared with the land and water shaders (for cloud shadows) ----
+// The clouds fill a layer of air from just above the highest peaks (cloud base about 1,500 m) to
+// about 2 km higher. Where the model has a rain system, a coverage map (tCover) says how much of
+// the sky is cloud there (r), how high the clouds may tower (g: cumulus about a kilometre thick,
+// a great storm the whole layer) and how dark and dense they are (b). The shapes come from a
+// tileable 3D Perlin-Worley noise (tShape), as in the cloud renderers of recent games (Schneider
+// 2015, "The real-time volumetric cloudscapes of Horizon Zero Dawn"): only where the noise rises
+// above the coverage does cloud form, so partial cover gives scattered cumulus with round,
+// billowing tops and flat bases, and full cover a solid deck or tower.
+const CK = N / 192;
+const CLOUD_BASE = TOP + 3 * CK, CLOUD_TOP = CLOUD_BASE + 60 * CK;
+const COVER_N = 128, COVER_M = N * 0.25;
+const coverTex = new THREE.DataTexture(new Float32Array(COVER_N * COVER_N * 4), COVER_N, COVER_N, THREE.RGBAFormat, THREE.FloatType);
+coverTex.magFilter = coverTex.minFilter = THREE.LinearFilter;
+coverTex.needsUpdate = true;
+function makeShapeNoise(S) {
+  // r: Perlin-Worley (billowy), g, b, a: Worley at 4, 8 and 16 cells per side (for erosion)
+  const data = new Uint8Array(S * S * S * 4);
+  const lattice = (per, salt) => {   // a random unit gradient and a feature point per lattice cell
+    const gr = new Float32Array(per * per * per * 3), ft = new Float32Array(per * per * per * 3);
+    for (let i = 0; i < per * per * per; i++) {
+      const u = hash(i * 3 + salt, 11) * 2 - 1, th = hash(i * 3 + salt, 23) * 6.2832, sq = Math.sqrt(1 - u * u);
+      gr[i * 3] = sq * Math.cos(th); gr[i * 3 + 1] = sq * Math.sin(th); gr[i * 3 + 2] = u;
+      ft[i * 3] = hash(i + salt, 31); ft[i * 3 + 1] = hash(i + salt, 37); ft[i * 3 + 2] = hash(i + salt, 41);
     }
-    return s;
+    return { per, gr, ft };
+  };
+  const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+  const perlin = (L, x, y, z) => {
+    const per = L.per; x *= per; y *= per; z *= per;
+    const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z), fx = x - ix, fy = y - iy, fz = z - iz;
+    let v = 0;
+    for (let c = 0; c < 8; c++) {
+      const dx = c & 1, dy = (c >> 1) & 1, dz = c >> 2;
+      const gi = ((((iz + dz) % per) * per + ((iy + dy) % per)) * per + ((ix + dx) % per)) * 3;
+      const dot = L.gr[gi] * (fx - dx) + L.gr[gi + 1] * (fy - dy) + L.gr[gi + 2] * (fz - dz);
+      v += dot * (dx ? fade(fx) : 1 - fade(fx)) * (dy ? fade(fy) : 1 - fade(fy)) * (dz ? fade(fz) : 1 - fade(fz));
+    }
+    return v;
+  };
+  const worley = (L, x, y, z) => {
+    const per = L.per; x *= per; y *= per; z *= per;
+    const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+    let best = 9;
+    for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const cx = ix + dx, cy = iy + dy, cz = iz + dz;
+      const fi = (((((cz % per) + per) % per) * per + (((cy % per) + per) % per)) * per + (((cx % per) + per) % per)) * 3;
+      const ex = cx + L.ft[fi] - x, ey = cy + L.ft[fi + 1] - y, ez = cz + L.ft[fi + 2] - z;
+      const d = ex * ex + ey * ey + ez * ez;
+      if (d < best) best = d;
+    }
+    return 1 - Math.min(1, Math.sqrt(best));
+  };
+  const P = [lattice(4, 1), lattice(8, 2), lattice(16, 3)];
+  const Wl = [lattice(4, 4), lattice(8, 5), lattice(16, 6)];
+  for (let z = 0; z < S; z++) for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const u = x / S, v = y / S, w = z / S;
+    const pf = Math.min(1, Math.max(0, 0.5 + 0.9 * (perlin(P[0], u, v, w) + 0.5 * perlin(P[1], u, v, w) + 0.25 * perlin(P[2], u, v, w))));
+    const w1 = worley(Wl[0], u, v, w), w2 = worley(Wl[1], u, v, w), w3 = worley(Wl[2], u, v, w);
+    const wf = w1 * 0.625 + w2 * 0.25 + w3 * 0.125;
+    const pw = Math.min(1, Math.max(0, (pf - (wf - 1)) / (1 - (wf - 1))));   // Perlin carved by Worley
+    const i = ((z * S + y) * S + x) * 4;
+    data[i] = pw * 255; data[i + 1] = w1 * 255; data[i + 2] = w2 * 255; data[i + 3] = w3 * 255;
+  }
+  const t = new THREE.Data3DTexture(data, S, S, S);
+  t.format = THREE.RGBAFormat;
+  t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping;
+  t.magFilter = t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
+const shapeTex = makeShapeNoise(64);
+// the sun's direction moves a shadow this far sideways for each unit of height
+const SUN_SHIFT = new THREE.Vector2(-LIGHT.x / LIGHT.y, -LIGHT.z / LIGHT.y);
+const cloudUniforms = {
+  tShape: { value: shapeTex }, tCover: { value: coverTex }, uWind: { value: new THREE.Vector3() },
+  uBase: { value: CLOUD_BASE }, uTopY: { value: CLOUD_TOP }, uCoverO: { value: -C - COVER_M }, uCoverS: { value: N - 1 + 2 * COVER_M },
+  uShapeScale: { value: 1 / (48 * CK) }, uSunShift: { value: SUN_SHIFT },
+};
+const CLOUD_FN = `
+  uniform highp sampler3D tShape; uniform sampler2D tCover; uniform vec3 uWind; uniform vec2 uSunShift;
+  uniform float uBase, uTopY, uCoverO, uCoverS, uShapeScale;
+  float remapC(float v, float a, float b, float c, float d) { return c + (v - a) * (d - c) / (b - a); }
+  vec3 coverAt(vec2 xz) { return texture(tCover, (xz - uCoverO) / uCoverS).rgb; }
+  // cloud density at a point; cv is the coverage there
+  float cloudDensity(vec3 p, vec3 cv, bool detail) {
+    float h = (p.y - uBase) / (uTopY - uBase);
+    float top = max(cv.g, 0.05);
+    // a cumulus is widest low down and rounds off toward its top; the base is flat
+    float grad = smoothstep(0.0, 0.05, h) * (1.0 - smoothstep(top * 0.45, top, h));
+    if (grad <= 0.0 || cv.r < 0.01) return 0.0;
+    // the coverage itself is broken up by large, slow noise, so even a solid storm has a ragged,
+    // lumpy outline instead of the round edge of its coverage disc
+    float lo = texture(tShape, vec3(p.x, 0.0, p.z) * uShapeScale * 0.23 + uWind * 0.4).r;
+    float cr = clamp(cv.r * (0.45 + 0.9 * lo), 0.0, 1.0);
+    // and it thins with height, so only the strongest billows reach the top: lumpy, cauliflower
+    // tops even where the cover is solid lower down
+    cr *= mix(1.0, 0.5, smoothstep(0.15, 1.0, h / top));
+    vec4 n = texture(tShape, p * uShapeScale + uWind);
+    float fbm = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
+    float base = remapC(n.r, fbm - 1.0, 1.0, 0.0, 1.0);
+    float d = remapC(base * grad, 1.0 - cr, 1.0, 0.0, 1.0);
+    if (d <= 0.0) return 0.0;
+    if (detail) {     // fine wisps eaten out of the edges
+      vec4 m = texture(tShape, p * uShapeScale * 3.3 + uWind * 1.6);
+      float df = m.g * 0.625 + m.b * 0.25 + m.a * 0.125;
+      d = remapC(d, df * 0.32, 1.0, 0.0, 1.0);
+    }
+    return clamp(d, 0.0, 1.0) * cr;
+  }
+  // how much a cloud shades the ground at xz: the density a little above the cloud base, where
+  // the sun's ray through this point meets it
+  float cloudShade(vec2 xz) {
+    float y = uBase + 0.12 * (uTopY - uBase);
+    vec2 q = xz + uSunShift * (y - ${(TOP * 0.35).toFixed(2)});
+    return clamp(cloudDensity(vec3(q.x, y, q.y), coverAt(q), false) * 4.0, 0.0, 0.75);
   }
 `;
 
@@ -272,12 +373,13 @@ const SKY = new THREE.Color(0xdce9ef);
 const naturalTerrainMat = new THREE.ShaderMaterial({
   uniforms: {
     ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
-    uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N }, uShadows: cloudShadows,
+    uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N }, ...cloudUniforms,
+    uTreeC: { value: new THREE.Vector2() }, uTreeR: { value: 0 },
   },
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
-    uniform float uMaxH, uSnow, uScale, uN, uC; uniform sampler2D tVis, tLine;
-    ` + WATER_AT + SHADOW_FN + ` uniform vec3 uLight, uSky; uniform vec2 uFog;
+    uniform float uMaxH, uSnow, uScale, uN, uC, uTreeR; uniform vec2 uTreeC; uniform sampler2D tVis, tLine;
+    ` + WATER_AT + CLOUD_FN + ` uniform vec3 uLight, uSky; uniform vec2 uFog;
     varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
       float wetF = waterAt(vXZ + uC); // drawn water at this pixel
@@ -294,7 +396,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       vec2 cq = vXZ * uScale * 1.1;
       float c0 = vnoise(cq), cx = vnoise(cq + vec2(0.35, 0.0)), cz = vnoise(cq + vec2(0.0, 0.35));
       float canopy = smoothstep(0.45, 0.85, vTree);
-      n = normalize(n + vec3(c0 - cx, 0.0, c0 - cz) * 0.3 * canopy * near);
+      n = normalize(n + vec3(c0 - cx, 0.0, c0 - cz) * 0.12 * canopy * near);
       vec2 q = vXZ * uScale;
       float nz = vnoise(q * 0.12) * 0.6 + vnoise(q * 0.5) * 0.4;
       vec3 meadow = vec3(0.70, 0.80, 0.50), lush = vec3(0.50, 0.72, 0.36);
@@ -312,28 +414,19 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.055, 0.075, wetF) * 1.5;
       float fw = max(fwidth(fv), 0.01);
       float inWoods = smoothstep(0.5 - fw, 0.5 + fw, fv);
-      // single tree crowns up close: round crowns on a jittered grid, lit on the sun side,
-      // with dark gaps between them
-      float crowns = 0.0, crownShade = 1.0;
-      if (near > 0.01 && inWoods > 0.0) {
-        vec2 tq = vXZ * uScale * 2.6;
-        vec2 cell = floor(tq), f = fract(tq);
-        float dmin = 9.0; vec2 toC = vec2(0.0);
-        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-          vec2 o = vec2(float(i), float(j));
-          vec2 pt = o + vec2(hash(cell + o), hash(cell + o + 3.7)) * 0.8 + 0.1;
-          vec2 dv = pt - f;
-          float dd = length(dv);
-          if (dd < dmin) { dmin = dd; toC = dv; }
-        }
-        float r = 0.42 + hash(cell + 9.1) * 0.12;
-        crowns = 1.0 - smoothstep(r - 0.08, r, dmin);
-        // light from the sun side of each crown, shadow on the other
-        crownShade = 0.72 + 0.5 * clamp(dot(normalize(-toC + 1e-4), normalize(uLight.xz)) * (dmin / r), -0.6, 0.6);
-        crownShade = mix(0.62, crownShade, crowns);             // gaps between crowns are dark
-        crownShade = mix(1.0, crownShade, near);
+      // the canopy from above: clumps of crowns with darker gaps, in a few tones of green. (Round
+      // crowns each lit on the sun side, packed close, looked like blisters up close.) Where the
+      // 3D trees stand (near the camera) the ground under them is the shaded forest floor.
+      float canopyShade = 1.0;
+      if (inWoods > 0.0) {
+        vec2 tq = vXZ * uScale * 1.6;
+        float cl = vnoise(tq) * 0.55 + vnoise(tq * 2.3 + 4.1) * 0.3 + vnoise(tq * 5.1 + 1.7) * 0.15;
+        canopyShade = mix(1.0, 0.74 + 0.36 * smoothstep(0.25, 0.75, cl), near);
+        woods *= mix(vec3(1.0), vec3(0.9, 1.05, 0.94), smoothstep(0.45, 0.8, vnoise(tq * 0.37 + 9.0)) * near);
+        float under = uTreeR > 0.0 ? clamp(1.25 - length(vXZ - uTreeC) / uTreeR, 0.0, 1.0) : 0.0;
+        canopyShade = mix(canopyShade, 0.52, under);
       }
-      col = mix(col, woods * crownShade, inWoods);
+      col = mix(col, woods * canopyShade, inWoods);
       // farmland around villages: a patchwork of plots, each with its own crop and furrow direction
       float fld = smoothstep(0.15, 0.55, vField);
       if (fld > 0.0) {
@@ -378,12 +471,12 @@ const naturalWaterMat = new THREE.ShaderMaterial({
   depthWrite: false,
   // water lying almost on the ground wins the depth test instead of flickering with it
   polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
-  uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uShadows: cloudShadows },
+  uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, ...cloudUniforms },
   vertexShader: WATER_VS,
   fragmentShader: NOISE + `
     uniform vec3 uLight, uSky; uniform float uTime, uN, uC; uniform vec2 uFog;
     uniform sampler2D tVis, tLine;
-    ` + WATER_AT + SHADOW_FN + `
+    ` + WATER_AT + CLOUD_FN + `
     varying float vS, vDist; varying vec3 vN, vView, vPos;
     // a ripple height: two layers of smooth noise drifting different ways, so there is no
     // repeating pattern (sines along x and z made a grid of bright dots on open water)
@@ -447,130 +540,129 @@ const ringMat = new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true
 // rain falls from it in streaks. A great storm (a typhoon or a stalled monsoon front) is bigger and
 // darker and rains harder; rain the player called is a heavy grey cloud. Up close the clouds thin
 // out so they do not hide the land; the shadows and the rain stay.
-// The clouds are real 3D shapes, built once at startup like the land is: a cumulus is a cluster
-// of round lobes (a big middle, smaller ones around and on top), each a sphere roughened by smooth
-// noise, cut flat at the base where the rising air condenses. A storm cloud (cumulonimbus) is a
-// tall tower of lobes with a wide flat anvil on top. A few shapes of each are made, and each cloud
-// in the model picks one by its id and is placed, turned and sized from it (instanced, so all the
-// clouds are a handful of draw calls). The shader lights them like the land: the sun side bright,
-// the far side and the base grey-blue, a thin bright rim against the light, softer at the edges,
-// and darker for a storm.
-function noise3(x, y, z) {
-  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z), fx = x - ix, fy = y - iy, fz = z - iz;
-  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy), w = fz * fz * (3 - 2 * fz);
-  const h = (a, b, c) => hash(a * 73 + c * 151, b * 97 + c * 29);
-  const lerp = (p, q, t) => p + (q - p) * t;
-  return lerp(lerp(lerp(h(ix, iy, iz), h(ix + 1, iy, iz), u), lerp(h(ix, iy + 1, iz), h(ix + 1, iy + 1, iz), u), v),
-    lerp(lerp(h(ix, iy, iz + 1), h(ix + 1, iy, iz + 1), u), lerp(h(ix, iy + 1, iz + 1), h(ix + 1, iy + 1, iz + 1), u), v), w);
-}
-function cloudShape(seed, storm) {
-  // lobes: [x, y, z, radius, squash in y]
-  const lobes = [];
-  const rnd = (j) => hash(seed * 31 + 7, j);
-  // smaller lobes sit on the bigger ones, like a cauliflower: each new lobe is placed on the
-  // upper surface of one already there
-  const grow = (count, rMin, rMax, upOnly, j0) => {
-    for (let j = 0; j < count; j++) {
-      const host = lobes[Math.floor(rnd(j0 + j) * lobes.length)];
-      const a = rnd(j0 + 100 + j) * 6.2832, el = (upOnly ? 0.25 : -0.1) + rnd(j0 + 200 + j) * (upOnly ? 1.1 : 0.9);
-      const rr = rMin + rnd(j0 + 300 + j) * (rMax - rMin);
-      const d = host[3] * 0.85;
-      lobes.push([host[0] + Math.cos(a) * Math.cos(el) * d, host[1] + Math.sin(el) * d * host[4], host[2] + Math.sin(a) * Math.cos(el) * d * 0.8, rr, 0.9]);
-    }
-  };
-  if (!storm) {
-    lobes.push([0, 0.2, 0, 0.42, 0.85]);
-    const ring = 5 + Math.floor(rnd(1) * 3);
-    for (let j = 0; j < ring; j++) {
-      const a = (j / ring) * 6.2832 + rnd(10 + j) * 0.8, d = 0.38 + rnd(20 + j) * 0.25;
-      lobes.push([Math.cos(a) * d, 0.1 + rnd(30 + j) * 0.1, Math.sin(a) * d * 0.7, 0.22 + rnd(40 + j) * 0.12, 0.75]);
-    }
-    grow(5, 0.16, 0.26, true, 1000);
-    grow(9, 0.08, 0.14, true, 2000);
-  } else {
-    for (let j = 0; j < 8; j++) {
-      const t = j / 7, a = rnd(90 + j) * 6.2832, d = 0.1 + rnd(100 + j) * 0.15;
-      lobes.push([Math.cos(a) * d, 0.25 + t * 1.65, Math.sin(a) * d, 0.46 - t * 0.14, 0.9]);
-    }
-    for (let j = 0; j < 6; j++) {
-      const a = (j / 6) * 6.2832 + rnd(110 + j), d = 0.45 + rnd(120 + j) * 0.2;
-      lobes.push([Math.cos(a) * d, 0.12 + rnd(130 + j) * 0.12, Math.sin(a) * d, 0.26 + rnd(140 + j) * 0.1, 0.8]);
-    }
-    grow(10, 0.12, 0.2, false, 3000);
-    lobes.push([0.2, 2.05, 0, 1.0, 0.2]);   // the anvil: wide and flat, spread downwind
-    lobes.push([-0.2, 2.0, 0.15, 0.7, 0.22]);
-    lobes.push([0.6, 2.02, -0.2, 0.6, 0.18]);
-  }
-  const pos = [], nrm = [];
-  const sphere = new THREE.IcosahedronGeometry(1, 2);
-  const sp = sphere.attributes.position.array;
-  for (const [lx, ly, lz, lr, sq] of lobes) {
-    for (let i = 0; i < sp.length; i += 3) {
-      const nx = sp[i], ny = sp[i + 1], nz = sp[i + 2];
-      // roughen the lobe with smooth noise (bumps of about a fifth of its size)
-      const bump = 1 + 0.22 * (noise3(nx * 2.2 + lx * 5 + seed, ny * 2.2 + ly * 5, nz * 2.2 + lz * 5) - 0.5)
-        + 0.12 * (noise3(nx * 5 + seed * 3, ny * 5, nz * 5) - 0.5);
-      let x = lx + nx * lr * bump, y = ly + ny * lr * bump * sq, z = lz + nz * lr * bump;
-      let ox = nx, oy = ny / sq, oz = nz;
-      if (y < 0) { y = 0; ox *= 0.3; oy = -1; oz *= 0.3; }   // the flat base
-      const ol = Math.hypot(ox, oy, oz);
-      pos.push(x, y, z); nrm.push(ox / ol, oy / ol, oz / ol);
-    }
-  }
-  sphere.dispose();
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
-  g.setAttribute('aFade', new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_SHAPE), 1));
-  g.setAttribute('aDark', new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_SHAPE), 1));
-  return g;
-}
-const MAX_PER_SHAPE = 48;
-const cloudMat = new THREE.ShaderMaterial({
-  transparent: true,
-  uniforms: { uLight: { value: LIGHT }, uSky: { value: new THREE.Color(0xdce9ef) }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) },
-    uLit: { value: new THREE.Color(1, 0.995, 0.975) }, uShade: { value: new THREE.Color(0.6, 0.66, 0.76) } },
-  vertexShader: `
-    attribute float aFade, aDark;
-    varying vec3 vN, vView; varying float vFade, vDark, vY, vDist;
-    void main() {
-      mat4 m = modelMatrix * instanceMatrix;
-      vec4 wp = m * vec4(position, 1.0);
-      vN = normalize(mat3(m) * normal);
-      vView = normalize(cameraPosition - wp.xyz);
-      vFade = aFade; vDark = aDark; vY = position.y;
-      vec4 mv = viewMatrix * wp;
-      vDist = length(mv.xyz);
-      gl_Position = projectionMatrix * mv;
-    }`,
+// The cloud layer is drawn by marching a ray through it for each pixel (at half the screen
+// resolution, then laid over the picture): density from the noise and coverage above; light
+// toward the sun followed a few steps through the cloud (Beer-Lambert: light fades with the cloud
+// it crosses), scattered forward more than back (a two-lobed Henyey-Greenstein phase, which gives
+// the bright silver edges when looking toward the sun), with a 'powder' darkening of thin edges
+// facing away from the light, and sky light from above. Thick cloud therefore gets dark grey
+// bases and bright sunlit tops on its own, and a great storm builds a dark tower.
+const cloudTarget = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false });
+const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quadGeo = new THREE.PlaneGeometry(2, 2);
+const cloudPass = new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false,
+  uniforms: { ...cloudUniforms, tH: gridUniforms.tH, uN: gridUniforms.uN, uC: gridUniforms.uC,
+    uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() }, uCamPos: { value: new THREE.Vector3() },
+    uLight: { value: LIGHT }, uSunCol: { value: new THREE.Color(1.0, 0.97, 0.92) }, uAmbTop: { value: new THREE.Color(0.78, 0.85, 0.95) },
+    uAmbLow: { value: new THREE.Color(0.48, 0.55, 0.64) }, uSky: { value: new THREE.Color(0xdce9ef) }, uFog: { value: new THREE.Vector2(N, N * 4) },
+    uSigma: { value: 1.1 / CK }, uSeed: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
   fragmentShader: `
-    uniform vec3 uLight, uSky, uLit, uShade; uniform vec2 uFog;
-    varying vec3 vN, vView; varying float vFade, vDark, vY, vDist;
+    precision highp float;
+    ` + CLOUD_FN + `
+    uniform sampler2D tH; uniform float uN, uC, uSigma, uSeed;
+    uniform mat4 uInvProj, uCamWorld; uniform vec3 uCamPos, uLight, uSunCol, uAmbTop, uAmbLow, uSky; uniform vec2 uFog;
+    varying vec2 vUv;
+    float groundAt(vec2 xz) {
+      vec2 g = clamp(xz + uC, vec2(0.0), vec2(uN - 1.001));
+      vec2 b = floor(g), f = g - b; ivec2 i = ivec2(b);
+      float a0 = texelFetch(tH, i, 0).r, a1 = texelFetch(tH, i + ivec2(1, 0), 0).r;
+      float a2 = texelFetch(tH, i + ivec2(0, 1), 0).r, a3 = texelFetch(tH, i + ivec2(1, 1), 0).r;
+      return mix(mix(a0, a1, f.x), mix(a2, a3, f.x), f.y);
+    }
+    float hg(float c, float g) { float g2 = g * g; return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5); }
     void main() {
-      vec3 n = normalize(vN), v = normalize(vView);
-      float sun = clamp(dot(n, uLight) * 0.55 + 0.45, 0.0, 1.0);          // soft, light wraps round
-      vec3 col = mix(uShade, uLit, sun);
-      col *= mix(0.72, 1.0, smoothstep(0.0, 0.55, vY));                    // the base is in shadow
-      float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
-      col += rim * 0.22 * clamp(dot(-v, uLight) * 0.5 + 0.5, 0.0, 1.0);    // bright edge against the sun
-      col = mix(col, col * vec3(0.46, 0.5, 0.56), vDark);                  // storm clouds
-      float a = vFade * (1.0 - 0.55 * pow(1.0 - abs(dot(n, v)), 5.0));    // softer at the silhouette
-      float haze = smoothstep(uFog.x, uFog.y, vDist);
-      gl_FragColor = vec4(mix(col, uSky, haze * 0.4), a);
+      vec4 vp = uInvProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
+      vec3 rd = normalize((uCamWorld * vec4(vp.xyz / vp.w, 0.0)).xyz), ro = uCamPos;
+      if (abs(rd.y) < 1e-4) rd.y = 1e-4;
+      float t0 = (uBase - ro.y) / rd.y, t1 = (uTopY - ro.y) / rd.y;
+      float tin = max(min(t0, t1), 0.0), tout = max(t0, t1);
+      if (tout <= tin) { gl_FragColor = vec4(0.0); return; }
+      tout = min(tout, tin + uN * 1.2);
+      // behind the land (a low camera looking past a mountain)?
+      if (ro.y < uTopY) {
+        for (int i = 1; i <= 12; i++) {
+          vec3 q = ro + rd * (tin * float(i) / 12.0);
+          if (q.y < groundAt(q.xz)) { gl_FragColor = vec4(0.0); return; }
+        }
+      }
+      const int STEPS = 56;
+      float dt = (tout - tin) / float(STEPS);
+      float jit = fract(sin(dot(gl_FragCoord.xy + uSeed, vec2(12.9898, 78.233))) * 43758.5453);
+      float t = tin + dt * jit;
+      float cosT = dot(rd, uLight);
+      float phase = mix(hg(cosT, 0.55), hg(cosT, -0.25), 0.35);
+      float T = 1.0; vec3 L = vec3(0.0);
+      float ls = (uTopY - uBase) * 0.05;
+      for (int i = 0; i < STEPS; i++) {
+        if (T < 0.02 || t > tout) break;
+        vec3 p = ro + rd * t;
+        vec3 cv = coverAt(p.xz);
+        // cloud right in front of the camera fades out, so flying low does not white out the view
+        float d = cloudDensity(p, cv, true) * smoothstep(0.0, ${(30 * CK).toFixed(1)}, t);
+        if (d > 0.0) {
+          float dl = 0.0;
+          for (int j = 1; j <= 5; j++) {
+            vec3 q = p + uLight * ls * float(j * j) * 0.6;
+            dl += cloudDensity(q, coverAt(q.xz), false) * ls * float(2 * j - 1) * 0.6;
+          }
+          float sig = uSigma * (1.0 + cv.b * 2.0);
+          float Tl = exp(-dl * sig) * 0.85 + exp(-dl * sig * 0.25) * 0.15;   // some light gets through deep cloud
+          float powder = 1.0 - exp(-d * sig * 6.0);
+          float h = clamp((p.y - uBase) / (uTopY - uBase), 0.0, 1.0);
+          vec3 amb = mix(uAmbLow, uAmbTop, h) * mix(1.0, 0.45, cv.b);
+          vec3 S = uSunCol * Tl * phase * mix(0.6, 1.4, powder) * mix(1.0, 0.4, cv.b) + amb;
+          float Ts = exp(-d * sig * dt);
+          L += T * (1.0 - Ts) * S;
+          T *= Ts;
+        }
+        t += dt;
+      }
+      float a = 1.0 - T;
+      float haze = smoothstep(uFog.x, uFog.y, tin);
+      L = mix(L, uSky * a, haze * 0.5);
+      gl_FragColor = vec4(L, a);
     }`,
 });
-const CUMULUS = 6, STORMS = 2;
-const cloudShapes = [];
-for (let j = 0; j < CUMULUS + STORMS; j++) {
-  const mesh = new THREE.InstancedMesh(cloudShape(j + 1, j >= CUMULUS), cloudMat, MAX_PER_SHAPE);
-  mesh.count = 0;
-  mesh.frustumCulled = false;
-  mesh.renderOrder = 4;
-  cloudShapes.push(mesh);
+const cloudScene = new THREE.Scene();
+cloudScene.add(new THREE.Mesh(quadGeo, cloudPass));
+const cloudOver = new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false, transparent: true,
+  blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+  uniforms: { tCloud: { value: cloudTarget.texture }, uAlpha: { value: 1 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `uniform sampler2D tCloud; uniform float uAlpha; varying vec2 vUv;
+    void main() { gl_FragColor = texture2D(tCloud, vUv) * uAlpha; }`,
+});
+const overScene = new THREE.Scene();
+overScene.add(new THREE.Mesh(quadGeo, cloudOver));
+// zoomed in (the camera down among or below the clouds) the clouds fade away, so the land the
+// player is looking at stays in view; their shadows and rain stay
+function renderWithClouds(camDist) {
+  const alpha = Math.min(1, Math.max(0, (camDist - N * 0.45) / (N * 0.45)));
+  cloudOver.uniforms.uAlpha.value = alpha;
+  if (alpha <= 0) { renderer.setRenderTarget(null); renderer.render(scene, camera); return; }
+  camera.updateMatrixWorld();
+  cloudPass.uniforms.uInvProj.value.copy(camera.projectionMatrixInverse);
+  cloudPass.uniforms.uCamWorld.value.copy(camera.matrixWorld);
+  cloudPass.uniforms.uCamPos.value.copy(camera.position);
+  cloudPass.uniforms.uSeed.value = (cloudPass.uniforms.uSeed.value + 17.3) % 1000;
+  const natural = look === 'natural';
+  cloudPass.uniforms.uSunCol.value.setRGB(natural ? 1.55 : 0.45, natural ? 1.5 : 0.55, natural ? 1.4 : 0.75);
+  cloudPass.uniforms.uAmbTop.value.setRGB(natural ? 0.58 : 0.12, natural ? 0.65 : 0.17, natural ? 0.76 : 0.3);
+  cloudPass.uniforms.uAmbLow.value.setRGB(natural ? 0.3 : 0.05, natural ? 0.35 : 0.08, natural ? 0.43 : 0.16);
+  cloudPass.uniforms.uSky.value.copy(natural ? SKY : new THREE.Color(0x050a18));
+  renderer.setRenderTarget(cloudTarget);
+  renderer.setClearColor(0x000000, 0);
+  renderer.clear();
+  renderer.render(cloudScene, quadCam);
+  renderer.setRenderTarget(null);
+  renderer.render(scene, camera);
+  renderer.autoClear = false;
+  renderer.render(overScene, quadCam);
+  renderer.autoClear = true;
 }
-const cloudGroup = new THREE.Group();
-cloudGroup.add(...cloudShapes);
-scene.add(cloudGroup);
 const MAX_STREAKS = 2400;
 const rainGeo = new THREE.BufferGeometry();
 rainGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_STREAKS * 6), 3));
@@ -583,9 +675,6 @@ scene.add(rain);
 let cloudList = [];
 const seenStorms = new Set();
 let lastStormNote = -1e9;   // one 'great storm' note per 15 s at most
-const CLOUD_Y = TOP + 14 * N / 192;
-// the sun's direction moves a shadow this far sideways for each unit of height
-const SUN_SHIFT = new THREE.Vector2(-LIGHT.x / LIGHT.y, -LIGHT.z / LIGHT.y);
 function drawClouds(cs) {
   cloudList = cs;
   for (const cl of cs) {
@@ -595,74 +684,59 @@ function drawClouds(cs) {
     }
   }
 }
-// called every frame: puffs follow the clouds, shadows and rain are laid out
-const p3c = new THREE.Vector3(), s3c = new THREE.Vector3(), qc = new THREE.Quaternion(), m4c = new THREE.Matrix4(), yAxisC = new THREE.Vector3(0, 1, 0);
+// called every frame: the coverage map follows the model's clouds, and rain falls in streaks
+const coverData = coverTex.image.data;
 function updateClouds(now, camDist) {
   const c = (N - 1) / 2, k = N / 192;
-  const up = Math.min(1, Math.max(0, (camDist - N * 0.45) / (N * 0.7)));  // thin out up close
-  let sh = 0, st = 0;
+  let st = 0;
   const pos = rainGeo.attributes.position.array;
-  for (const mesh of cloudShapes) mesh.count = 0;
+  coverData.fill(0);
   // rain the player called rains for about a second at this speed of time; its cloud is shown over
   // the spot for about four seconds (1.6 years), fading, so the player can see it
   const list = cloudList.filter((cl) => cl[5] !== 2);
   for (const [, x, y, age] of recentRains) list.push([x, y, 15 * k, 4, 9e5 + x * 1000 + y, 2, Math.max(0, 1 - age / 1.6)]);
+  const cell = (N - 1 + 2 * COVER_M) / COVER_N;   // world units per coverage texel
   for (const cl of list) {
     const [x, y, r, power, id, kind, alpha = 1] = cl;
-    const edge = Math.min(x, y, N - x, N - y);
-    const fade = Math.max(0, Math.min(1, (edge + r) / r)) * Math.min(1, alpha * 2.5);
-    if (fade <= 0) continue;
-    const heavy = kind === 1 ? 1 : kind === 2 ? 0.7 : Math.min(1, Math.max(0, (power - 0.8) / 0.8)) * 0.4;
-    // an ordinary rain system shows as a few scattered cumulus; a great storm as a towering
-    // cumulonimbus among dark heaps; called rain as one low, dark mass
-    const look_a = look === 'natural' ? 1 : 0.55;
-    const a0 = look_a * fade * up;
-    const dark = kind ? 0.85 : 0.25 * heavy;
-    const parts = kind === 1 ? 5 : kind === 2 ? 3 : 2;
-    for (let j = 0; j < parts; j++) {
-      const storm = kind === 1 && j === 0;
-      const shape = storm ? CUMULUS + Math.floor(hash(id, 3) * STORMS) : Math.floor(hash(id, j + 5) * CUMULUS);
-      const mesh = cloudShapes[shape];
-      if (mesh.count >= MAX_PER_SHAPE) continue;
-      const a = hash(id, j) * 6.2832, d = j === 0 ? 0 : (0.3 + 0.35 * hash(id, j + 20)) * r;
-      const size = storm ? 0.42 * r : kind === 2 ? (0.42 + 0.12 * hash(id, j + 40)) * r : kind === 1 ? (0.2 + 0.1 * hash(id, j + 40)) * r : (0.12 + 0.07 * hash(id, j + 40)) * r;
-      p3c.set(x + Math.cos(a) * d - c, CLOUD_Y - (kind === 2 ? 0.25 : 0.1) * size, y + Math.sin(a) * d - c);
-      qc.setFromAxisAngle(yAxisC, hash(id, j + 60) * 6.2832);
-      s3c.set(size, size * (kind === 2 ? 0.7 : 1), size);
-      m4c.compose(p3c, qc, s3c);
-      const ix = mesh.count++;
-      mesh.setMatrixAt(ix, m4c);
-      mesh.geometry.attributes.aFade.array[ix] = a0;
-      mesh.geometry.attributes.aDark.array[ix] = storm || kind === 2 ? dark : dark * 0.7;
-    }
-    // the shadow, cast away from the sun
-    if (sh < MAX_SHADOWS) {
-      const lift = CLOUD_Y - TOP * 0.35;
-      cloudShadows.value[sh++].set(x - c + SUN_SHIFT.x * lift, y - c + SUN_SHIFT.y * lift, r * (kind ? 0.85 : 0.6), (kind ? 0.7 : 0.15) * fade);
+    const heavy = kind === 1 ? 1 : kind === 2 ? 0.8 : Math.min(1, Math.max(0, (power - 0.8) / 0.8)) * 0.5;
+    // how much of the sky is cloud, how high it towers (share of the layer), how dark and dense
+    const cov = (kind === 1 ? 0.85 : kind === 2 ? 0.8 : 0.3 + 0.12 * heavy) * Math.min(1, alpha * 2.5);
+    const top = kind === 1 ? 1 : kind === 2 ? 0.32 : 0.3 + 0.15 * heavy;
+    const dark = kind ? 0.6 : 0.25 * heavy;
+    const R = (kind === 2 ? 1.4 : kind === 1 ? 0.95 : 0.75) * r;
+    const gx = (x - c - cloudUniforms.uCoverO.value) / cell, gy = (y - c - cloudUniforms.uCoverO.value) / cell, gr = R / cell;
+    for (let py = Math.max(0, Math.floor(gy - gr)); py <= Math.min(COVER_N - 1, Math.ceil(gy + gr)); py++) {
+      for (let px = Math.max(0, Math.floor(gx - gr)); px <= Math.min(COVER_N - 1, Math.ceil(gx + gr)); px++) {
+        const d = Math.hypot(px + 0.5 - gx, py + 0.5 - gy) / gr;
+        if (d >= 1) continue;
+        const f = 1 - sstep(0.45, 1, d), i = (py * COVER_N + px) * 4;
+        const v = cov * f;
+        if (v > coverData[i]) coverData[i] = v;
+        if (f > 0.2 && top > coverData[i + 1]) coverData[i + 1] = top;
+        if (dark * f > coverData[i + 2]) coverData[i + 2] = dark * f;
+      }
     }
     // rain: streaks falling from the cloud base to the ground, harder from heavier clouds
-    const streaks = Math.round((14 + 50 * heavy) * Math.min(1.5, power) * fade);
+    const streaks = Math.round((10 + 50 * heavy) * Math.min(1.5, power) * Math.min(1, alpha * 2.5));
     for (let j = 0; j < streaks && st < MAX_STREAKS; j++) {
-      const a = hash(id, 100 + j) * 6.2832, d = Math.sqrt(hash(id, 300 + j)) * 0.75 * r;
+      const a = hash(id, 100 + j) * 6.2832, d = Math.sqrt(hash(id, 300 + j)) * 0.7 * r;
       const sx = x + Math.cos(a) * d, sy = y + Math.sin(a) * d;
       if (sx < 1 || sy < 1 || sx > N - 2 || sy > N - 2) continue;
-      const ground = surfaceAt(sx, sy)[0], top = CLOUD_Y - 0.1 * r;
+      const ground = surfaceAt(sx, sy)[0], top0 = CLOUD_BASE;
       const ph = (now * 0.0006 * (1 + hash(id, 500 + j)) + hash(id, 700 + j)) % 1;
-      const yh = top - ph * (top - ground), len = 4 * k;
+      const yh = top0 - ph * (top0 - ground), len = 4 * k;
       if (yh - len < ground) continue;
       pos.set([sx - c, yh, sy - c, sx - c + 0.4 * k, yh - len, sy - c + 0.3 * k], st * 6);
       st++;
     }
   }
-  for (const mesh of cloudShapes) {
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.geometry.attributes.aFade.needsUpdate = mesh.geometry.attributes.aDark.needsUpdate = true;
-  }
-  cloudMat.uniforms.uFog.value.set(camDist + N * 0.4, camDist + N * 2.2);
-  for (let j = sh; j < MAX_SHADOWS; j++) cloudShadows.value[j].set(0, 0, 0, 0);
+  coverTex.needsUpdate = true;
+  // the cloud shapes drift slowly through the noise, so the clouds billow and change
+  cloudUniforms.uWind.value.set(now * 0.000004, now * 0.0000015, now * 0.000003);
+  cloudPass.uniforms.uFog.value.set(camDist + N * 0.3, camDist + N * 3);
   rainGeo.attributes.position.needsUpdate = true;
   rainGeo.setDrawRange(0, st * 2);
-  rainMat.opacity = look === 'natural' ? 0.4 : 0.3;
+  rainMat.opacity = look === 'natural' ? 0.35 : 0.3;
 }
 
 // ---- villages: warm lights on the blue ground ----
@@ -1014,11 +1088,12 @@ function drawVillages(list) {
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 let groundH = new Float32Array(N * N); // latest ground heights, for tapping
 let groundD = new Float32Array(N * N); // latest soil depths, for where houses can stand
+let groundT = new Float32Array(N * N); // latest forest cover, for the 3D trees up close
 let pending = null;                     // newest snapshot not yet drawn
 let springsKey = '';
 
 function useTerrain(t) {
-  groundH = t.H; groundD = t.D;
+  groundH = t.H; groundD = t.D; groundT = t.T;
   setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T); setGrid(tex.works, t.works);
 }
 
@@ -1106,6 +1181,115 @@ function rebuildSprings(list, stones = []) {
     ring.position.set(x - c, h + 0.3, y - c);
     springGroup.add(dot, ring);
   }
+}
+
+// ---- trees up close ----
+// Near the camera the forest is real 3D trees: conifers (two stacked cones on a short trunk) higher
+// up and on steep ground, broadleaf trees (a lumpy round crown on a trunk) lower down, each with
+// its own size, turn and shade of green, as many per cell as the forest cover says (about one per
+// 12 m at full cover, thinning with distance from the middle of the view). Farther away the canopy
+// is a texture. Trees are about 1.4 times life size, like the houses are drawn larger than life.
+function treeGeometry(kind) {
+  const parts = [];
+  const add = (g, color, dy, crown) => {
+    g = g.toNonIndexed();
+    g.translate(0, dy, 0);
+    const pos = g.attributes.position.array, nrm = g.attributes.normal.array, col = new Float32Array(pos.length);
+    for (let i = 0; i < pos.length; i += 3) {
+      if (crown) {   // a lumpy crown: each corner pushed in or out by a value fixed to its position
+        const r = Math.sin(pos[i] * 41.3 + pos[i + 1] * 17.9 + pos[i + 2] * 29.1) * 43758.5453;
+        const f = 1 + (r - Math.floor(r) - 0.5) * 0.22;
+        const cx = pos[i], cy = pos[i + 1] - crown, cz = pos[i + 2];
+        pos[i] = cx * f; pos[i + 1] = crown + cy * f; pos[i + 2] = cz * f;
+        const l = Math.hypot(cx, cy, cz) || 1;
+        nrm[i] = cx / l; nrm[i + 1] = cy / l; nrm[i + 2] = cz / l;   // smooth, rounded shading
+      }
+      col[i] = color[0]; col[i + 1] = color[1]; col[i + 2] = color[2];
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    parts.push(g);
+  };
+  const bark = [0.42, 0.33, 0.25], leaf = [1, 1, 1];
+  add(new THREE.CylinderGeometry(0.035, 0.05, 0.3, 5), bark, 0.15, 0);
+  if (kind === 0) {
+    add(new THREE.ConeGeometry(0.26, 0.55, 8), leaf, 0.42, 0);
+    add(new THREE.ConeGeometry(0.19, 0.45, 8), leaf, 0.72, 0);
+  } else {
+    add(new THREE.IcosahedronGeometry(0.3, 2).scale(1, 0.85, 1), leaf, 0.6, 0.6);
+  }
+  const n = parts.reduce((a, g) => a + g.attributes.position.count, 0);
+  const pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), col = new Float32Array(n * 3);
+  let o = 0;
+  for (const g of parts) {
+    pos.set(g.attributes.position.array, o); nrm.set(g.attributes.normal.array, o); col.set(g.attributes.color.array, o);
+    o += g.attributes.position.array.length;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+const MAX_TREES = 9000;
+const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const treeMeshes = [0, 1].map((kind) => {
+  const m = new THREE.InstancedMesh(treeGeometry(kind), treeMat, MAX_TREES);
+  m.count = 0; m.frustumCulled = false;
+  m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_TREES * 3), 3);
+  return m;
+});
+const treeGroup = new THREE.Group();
+treeGroup.add(...treeMeshes);
+treeGroup.visible = false;
+scene.add(treeGroup);
+const treeState = { x: -1e9, y: -1e9, R: 0, at: 0 };
+function updateTrees(now, camDist) {
+  const show = look === 'natural' && camDist < N * 0.5;
+  treeGroup.visible = show;
+  const u = naturalTerrainMat.uniforms;
+  if (!show) { u.uTreeR.value = 0; return; }
+  const k = N / 192, cx = controls.target.x + C, cy = controls.target.z + C;
+  const R = Math.max(10 * k, camDist * 0.9);
+  const moved = Math.hypot(cx - treeState.x, cy - treeState.y);
+  if (moved < R * 0.12 && Math.abs(R - treeState.R) < R * 0.15 && now - treeState.at < 2000) return;
+  Object.assign(treeState, { x: cx, y: cy, R, at: now });
+  u.uTreeC.value.set(cx - C, cy - C); u.uTreeR.value = R;
+  const cellM = 1500 / 42 / k, per = Math.min(10, (cellM / 12) ** 2);
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), p3 = new THREE.Vector3(), s3 = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+  const tint = new THREE.Color();
+  const count = [0, 0];
+  const x0 = Math.max(1, Math.floor(cx - R * 1.25)), x1 = Math.min(N - 2, Math.ceil(cx + R * 1.25));
+  const y0 = Math.max(1, Math.floor(cy - R * 1.25)), y1 = Math.min(N - 2, Math.ceil(cy + R * 1.25));
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const i = y * N + x, tv = groundT[i];
+    if (tv < 0.3 || waterSeen[i] > 0.05) continue;
+    const keep = Math.min(1, 1.25 - Math.hypot(x - cx, y - cy) / R);
+    if (keep <= 0) continue;
+    const nT = Math.floor(tv * per * keep + hash(x, y));
+    const alt = groundH[i] / TOP, steep = Math.abs(groundH[i + 1] - groundH[i - 1]) + Math.abs(groundH[i + N] - groundH[i - N]);
+    for (let j = 0; j < nT; j++) {
+      const px = x + hash(i, j + 10) - 0.5, py = y + hash(i, j + 30) - 0.5;
+      if (waterSeen[Math.round(py) * N + Math.round(px)] > 0.05) continue;
+      const kind = alt > 0.42 || steep > 0.9 * k || hash(i, j + 50) < 0.3 ? 0 : 1;
+      if (count[kind] >= MAX_TREES) continue;
+      const h = ((14 + 9 * hash(i, j + 70)) * 1.4) / cellM;   // metres to cells
+      p3.set(px - C, surfaceAt(px, py)[0] - 0.02 * h, py - C);
+      q.setFromAxisAngle(up, hash(i, j + 90) * 6.28);
+      s3.set(h * (0.85 + 0.3 * hash(i, j + 110)), h, h * (0.85 + 0.3 * hash(i, j + 130)));
+      m4.compose(p3, q, s3);
+      const mesh = treeMeshes[kind], c = count[kind]++;
+      mesh.setMatrixAt(c, m4);
+      const v = hash(i, j + 150);
+      if (kind === 0) tint.setHSL(0.37 + 0.04 * (v - 0.5), 0.42, 0.2 + 0.08 * hash(i, j + 170));
+      else tint.setHSL(0.27 + 0.07 * (v - 0.5), 0.48, 0.26 + 0.1 * hash(i, j + 170));
+      mesh.setColorAt(c, tint);
+    }
+  }
+  treeMeshes.forEach((m, kind) => {
+    m.count = count[kind];
+    m.instanceMatrix.needsUpdate = true;
+    m.instanceColor.needsUpdate = true;
+  });
 }
 
 // ---- touches: what the player did, drawn so it can be seen ----
@@ -1416,6 +1600,9 @@ function tapAt(cx, cy) {
 function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h);
+  // clouds are marched at half the drawing resolution (a third on high-density screens)
+  const cs = dpr > 1.5 ? 1 / 3 : 1 / 2;
+  cloudTarget.setSize(Math.max(1, Math.round(w * dpr * cs)), Math.max(1, Math.round(h * dpr * cs)));
   // point sizes are in world units: scale by the drawing height so they match the ground
   lightMat.uniforms.uScale.value = h * dpr / (2 * Math.tan(THREE.MathUtils.degToRad(42 / 2)));
   camera.aspect = w / h;
@@ -1485,8 +1672,9 @@ renderer.setAnimationLoop((now) => {
   naturalTerrainMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
   naturalWaterMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
   updateClouds(now, camDist);
+  updateTrees(now, camDist);
   updateEffects(now);
-  renderer.render(scene, camera);
+  renderWithClouds(camDist);
   frame++;
   if (perf) {
     perf.frames++;
