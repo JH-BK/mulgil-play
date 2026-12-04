@@ -240,6 +240,9 @@ export class World {
     this.S2 = new Float32Array(n);
     this.fL = new Float32Array(n); this.fR = new Float32Array(n);
     this.fT = new Float32Array(n); this.fB = new Float32Array(n);
+    // and the four diagonal pipes: to the upper left, upper right, lower left, lower right
+    this.fTL = new Float32Array(n); this.fTR = new Float32Array(n);
+    this.fBL = new Float32Array(n); this.fBR = new Float32Array(n);
     this.U = new Float32Array(n); this.V = new Float32Array(n); // velocity, cells per second
     this.dH = new Float32Array(n);  // scratch for soil slides and groundwater flow
     // Long-term records the villages read (see records()).
@@ -286,10 +289,10 @@ export class World {
     // 1-6 m deep, close to Korea. Erosion is set to real rates for a few centuries: a river bed
     // sinks well under 10 m per 100 years, while banks on the outside of bends wear back a few
     // metres a year, so rivers wander sideways across their valleys instead of cutting canyons.
-    this.Kc = 0.06; this.Ks = 0.0056; this.Kd = 0.4; // sediment capacity, bed erosion, deposition
+    this.Kc = 0.06; this.Ks = 0.0028; this.Kd = 0.4; // sediment capacity, bed erosion, deposition
     this.rockHardness = 0.12; // bedrock wears this much as fast as soil
     this.morph = 1;           // ground change per unit of sediment moved (kept for tuning)
-    this.bankRate = 0.012;    // outer-bank wear per second, per unit of speed x bend x depth
+    this.bankRate = 0.004;    // outer-bank wear per second, per unit of speed x bend x depth
                               // (~1 m a year on active bends, up to ~9 m in 10 years; seed 7)
     this.floodSilt = 0.002;   // ground raised per second per unit of flood depth on dry land (cm per flood)
     this.floodFertile = 0.8;  // fertility added per second per unit of flood depth on dry land
@@ -326,7 +329,7 @@ export class World {
   get wetness() { return 0.9 * this.clim.wet * this.yearWet; } // ~1.5 m of rain a year at normal (seed 7, 12-year mean)
 
   reset() {
-    for (const a of [this.W, this.S, this.fL, this.fR, this.fT, this.fB, this.U, this.V]) a.fill(0);
+    for (const a of [this.W, this.S, this.fL, this.fR, this.fT, this.fB, this.fTL, this.fTR, this.fBL, this.fBR, this.U, this.V]) a.fill(0);
   }
 
   addSpring(x, y) { this.springs.push({ x, y }); }
@@ -417,7 +420,7 @@ export class World {
   }
 
   step(dt) {
-    const { N, H, W, fL, fR, fT, fB, U, V } = this;
+    const { N, H, W, fL, fR, fT, fB, fTL, fTR, fBL, fBR, U, V } = this;
     this.time += dt;
     if (this.steps % 20 === 0) this.clim = this.climateNow();
     if (this.touches < TOUCH_MAX) this.touches = Math.min(TOUCH_MAX, this.touches + dt / (YEAR * TOUCH_YEARS));
@@ -432,40 +435,57 @@ export class World {
         W[y * N + x] += amt * (dx === 0 && dy === 0 ? 0.2 : 0.1);
       }
     }
-    // 2. Pipe fluxes from the difference in water surface height.
+    // 2. Pipe fluxes from the difference in water surface height, to all eight neighbours.
+    // With pipes to the four side neighbours only, water (and the valleys it cuts) kept to the
+    // grid's directions and channels stepped like streets; flow-routing on grids has the same
+    // known bias (Tarboton 1997). The side pipes carry 2/3 and the diagonal pipes 1/6 of the
+    // single-pipe conductance: the weights of the isotropic nine-point Laplacian, so water runs
+    // alike in every direction, and the total flow down a slope stays what it was with four pipes.
     // Friction grows as the water gets shallower (bed drag matters more for a thin sheet),
     // so rain on a hillside creeps down slowly while a deep channel runs fast.
-    // Lengths are in cells and a cell is smaller on a finer grid, so gravity in cells per second
-    // squared grows with the grid (as do depths, speeds and every threshold on them below).
-    const ks = this.k, c = dt * G * ks, f0 = this.friction, fs = this.shallowDrag;
+    const ks = this.k, c = dt * G * ks, co = c * (2 / 3), cd = c / 6, f0 = this.friction, fs = this.shallowDrag;
     for (let y = 1; y < N - 1; y++) {
       for (let x = 1; x < N - 1; x++) {
         const i = y * N + x, h = H[i] + W[i];
         const keep = Math.max(0, 1 - (f0 + fs / (W[i] + 0.05 * ks)) * dt);
-        let l = fL[i] * keep + c * (h - H[i - 1] - W[i - 1]); if (l < 0) l = 0;
-        let r = fR[i] * keep + c * (h - H[i + 1] - W[i + 1]); if (r < 0) r = 0;
-        let t = fT[i] * keep + c * (h - H[i - N] - W[i - N]); if (t < 0) t = 0;
-        let b = fB[i] * keep + c * (h - H[i + N] - W[i + N]); if (b < 0) b = 0;
-        const sum = (l + r + t + b) * dt;
-        if (sum > W[i] && sum > 0) { const k = W[i] / sum; l *= k; r *= k; t *= k; b *= k; }
-        fL[i] = l; fR[i] = r; fT[i] = t; fB[i] = b;
+        let l = fL[i] * keep + co * (h - H[i - 1] - W[i - 1]); if (l < 0) l = 0;
+        let r = fR[i] * keep + co * (h - H[i + 1] - W[i + 1]); if (r < 0) r = 0;
+        let t = fT[i] * keep + co * (h - H[i - N] - W[i - N]); if (t < 0) t = 0;
+        let b = fB[i] * keep + co * (h - H[i + N] - W[i + N]); if (b < 0) b = 0;
+        let tl = fTL[i] * keep + cd * (h - H[i - N - 1] - W[i - N - 1]); if (tl < 0) tl = 0;
+        let tr = fTR[i] * keep + cd * (h - H[i - N + 1] - W[i - N + 1]); if (tr < 0) tr = 0;
+        let bl = fBL[i] * keep + cd * (h - H[i + N - 1] - W[i + N - 1]); if (bl < 0) bl = 0;
+        let br = fBR[i] * keep + cd * (h - H[i + N + 1] - W[i + N + 1]); if (br < 0) br = 0;
+        const sum = (l + r + t + b + tl + tr + bl + br) * dt;
+        if (sum > W[i] && sum > 0) { const k = W[i] / sum; l *= k; r *= k; t *= k; b *= k; tl *= k; tr *= k; bl *= k; br *= k; }
+        fL[i] = l; fR[i] = r; fT[i] = t; fB[i] = b; fTL[i] = tl; fTR[i] = tr; fBL[i] = bl; fBR[i] = br;
       }
     }
     // 3. Move the water, let it evaporate (faster in warm spells), and work out its velocity.
+    // A diagonal pipe moves its water one cell along x and one along y.
     const ev = 1 - this.evaporation * (1 + 0.3 * this.clim.warm) * dt;
     const dmin = 0.05 * ks, vmax = 20 * ks;
     for (let y = 1; y < N - 1; y++) {
       for (let x = 1; x < N - 1; x++) {
         const i = y * N + x;
-        const inflow = fR[i - 1] + fL[i + 1] + fB[i - N] + fT[i + N];
-        const outflow = fL[i] + fR[i] + fT[i] + fB[i];
+        // what comes in from the left, right, above, below, and the four corners
+        const inL = fR[i - 1] + fTR[i + N - 1] + fBR[i - N - 1];  // moving right, from the left column
+        const inR = fL[i + 1] + fTL[i + N + 1] + fBL[i - N + 1];  // moving left, from the right column
+        const inT = fB[i - N];                                     // moving down, straight from above
+        const inB = fT[i + N];                                     // moving up, straight from below
+        const outR = fR[i] + fTR[i] + fBR[i], outL = fL[i] + fTL[i] + fBL[i];
+        const outB = fB[i] + fBL[i] + fBR[i], outT = fT[i] + fTL[i] + fTR[i];
+        const inflow = inL + inR + inT + inB;
+        const outflow = outL + outR + fT[i] + fB[i];
         const w0 = W[i];
         const w1 = Math.max(0, w0 + dt * (inflow - outflow));
         const we = w1 * ev;
         W[i] = we < 1e-6 ? 0 : we;
         const d = Math.max(dmin, (w0 + w1) * 0.5);
-        let u = (fR[i - 1] - fL[i] + fR[i] - fL[i + 1]) * 0.5 / d;
-        let v = (fB[i - N] - fT[i] + fB[i] - fT[i + N]) * 0.5 / d;
+        // net movement through the cell: (in from one side - out to it) + (out the other - in from it)
+        const downIn = fB[i - N] + fBL[i - N + 1] + fBR[i - N - 1], upIn = fT[i + N] + fTL[i + N + 1] + fTR[i + N - 1];
+        let u = (inL - outL + outR - inR) * 0.5 / d;
+        let v = (downIn - outT + outB - upIn) * 0.5 / d;
         const sp = Math.sqrt((u) ** 2 + (v) ** 2);
         if (sp > vmax) { u *= vmax / sp; v *= vmax / sp; }
         U[i] = u; V[i] = v;
@@ -479,7 +499,8 @@ export class World {
     }
     // 4. Ground: running water digs and drops soil; over-steep soil slides down.
     if (this.erosion) {
-      this.erode(dt);
+      // every 2nd step, twice as far: the cut is capped per second, so this stays stable
+      if (this.steps % 2 === 0) this.erode(dt * 2);
       if (this.steps % 8 === 0) this.slide(); // slopes settle slowly: every 8th step is plenty
     }
     if (this.steps % 4 === 2) this.groundwater(dt * 4);
@@ -553,10 +574,8 @@ export class World {
         changed = true;
       }
     }
-    // Sediment rides along with the water (look back along the velocity and copy what is there),
-    // every 2nd step and twice as far: the look-back is stable at any step.
-    if (this.steps % 2) { if (changed) this.terrainDirty = true; return; }
-    dt *= 2;
+    // Sediment rides along with the water (look back along the velocity and copy what is there);
+    // the look-back is stable at any step, so the doubled step of erode() is fine.
     for (let y = 1; y < N - 1; y++) {
       for (let x = 1; x < N - 1; x++) {
         const i = y * N + x;

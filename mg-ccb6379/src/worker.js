@@ -41,7 +41,7 @@ function buffers() {
 // 3. A cell that is drawn but holds little water of its own takes the water level of its wettest
 //    neighbour. Where the bank is higher than that level, the ground hides the water, so the
 //    shoreline follows the shape of the land.
-const TAU = 30;           // flow averaged over about a year (1 year = 30 s): rivers hold their course
+const TAU = 60;           // flow averaged over about two years (1 year = 30 s): rivers hold their course
 const TAU_W = 3;          // depth averaged over about five weeks: floods still show, a passing cloud does not
 let slowQ = null, slowW = null, lastTime = 0;
 // Where rivers have run: 1 under a river now, fading over about 40 years once it has moved on,
@@ -78,8 +78,12 @@ function prepare(b) {
     // drew every hillside gully as a straight blue streak); standing water counts from 0.03 deep
     // (a metre or more).
     const wn = w * ik;
-    const deep = wn > 0.03 ? Math.min(0.8, 0.1 + wn * 4) : 0;
-    const flow = q > 0.02 ? Math.min(0.8, 0.08 + q * 1.5) : 0;
+    // Narrower than the water the model spreads: standing water from about 1.8 m deep, streams
+    // from a little more flow, and a stream's own value kept low, so only big rivers are more
+    // than a cell or two wide. (Before: from 1 m deep and flow 0.02, which drew every channel
+    // over its whole wet band.)
+    const deep = wn > 0.05 ? Math.min(0.8, 0.1 + wn * 4) : 0;
+    const flow = q > 0.025 ? Math.min(0.6, 0.075 + q * 0.9) : 0;
     m[i] = deep > flow ? deep : flow;
   }
   // separable 1-2-1 blur, twice (about a 5x5 soft kernel)
@@ -105,7 +109,8 @@ function prepare(b) {
     for (let x = 0; x < N; x++) {
       const i = y * N + x;
       const bl = blur[i];
-      const target = m[i] > bl ? m[i] : bl;
+      const bw = bl * 0.6;   // the blur rounds and joins, but spreads a stream less wide
+      const target = m[i] > bw ? m[i] : bw;
       const v = vis[i] + (target - vis[i]) * 0.35;
       vis[i] = v;
       b.vis[i] = v;
