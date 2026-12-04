@@ -548,6 +548,109 @@ terrain.frustumCulled = water.frustumCulled = false; // heights come from the GP
 water.renderOrder = 1;
 scene.add(terrain, water);
 
+// ---- the forest canopy ----
+// Forest is drawn as one lumpy canopy laid over the ground, the way woods look from the air:
+// a second copy of the land mesh raised by the canopy height (about 25 m, 1.4 times life size,
+// like the houses) where the model has forest, with the same ragged edge as the forest colour on
+// the ground. Big clumps of crowns are in the shape itself; smaller crowns and the gaps between
+// them are in the shading (bumps in the light, darker hollows). Higher up and on steep ground the
+// wood is darker conifer, lower down lighter broadleaf, in uneven patches. Trees drawn one by one
+// were either too many to draw or looked like a toy forest; round crowns painted on the ground
+// looked like blisters up close.
+const CANOPY_H = 25 * (N / 192) / (1500 / 42);   // 25 m in cells
+const CANOPY_FN = `
+  uniform float uCanopy, uScale;
+  // how much of a full canopy stands here (0 open ground, 1 closed wood): the forest cover with the
+  // same noisy edge as the ground colour, none on drawn water
+  float canopyAt(vec2 g, vec2 xz) {
+    vec2 q = xz * uScale;
+    float nz = vnoise(q * 0.12) * 0.6 + vnoise(q * 0.5) * 0.4;
+    float edgeN = vnoise(q * 1.7) * 0.6 + vnoise(q * 4.3) * 0.4;
+    float fv = lin(tTree, g) + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.03, 0.08, waterAt(g)) * 1.5;
+    return smoothstep(0.44, 0.6, fv);
+  }
+  // big clumps of crowns, in the shape
+  float clumps(vec2 xz) {
+    vec2 q = xz * uScale;
+    return 0.7 + 0.6 * (vnoise(q * 1.1) * 0.55 + vnoise(q * 2.3 + 3.1) * 0.45);   // clumps of 15-30 m: what the mesh can show
+  }
+  float canopyTop(vec2 g, vec2 xz) { return uCanopy * canopyAt(g, xz) * clumps(xz); }
+`;
+const canopyMat = new THREE.ShaderMaterial({
+  uniforms: { ...gridUniforms, ...cloudUniforms, uCanopy: { value: CANOPY_H }, uScale: { value: 192 / N },
+    uLight: { value: LIGHT }, uSky: { value: SKY }, uFog: naturalTerrainMat.uniforms.uFog, uMaxH: { value: TOP },
+    tObjShadow: naturalTerrainMat.uniforms.tObjShadow },
+  vertexShader: GRID + CANOPY_FN + `
+    varying float vThick, vAlt, vDist; varying vec2 vXZ; varying vec3 vN;
+    void main() {
+      vec2 g = position.xz + uC;
+      float soil, fert;
+      vec4 gr = groundAt(g, soil, fert);
+      float thick = canopyAt(g, position.xz);
+      float e = 0.5;
+      float c0 = canopyTop(g, position.xz);
+      float cx = canopyTop(g + vec2(e, 0.0), position.xz + vec2(e, 0.0));
+      float cz = canopyTop(g + vec2(0.0, e), position.xz + vec2(0.0, e));
+      // empty spots sink just under the ground and are cut away in the fragment shader
+      float y = gr.x + c0 - (thick < 0.02 ? 0.1 : 0.0);
+      vN = normalize(vec3(-(gr.y + (cx - c0) / e), 1.0, -(gr.z + (cz - c0) / e)));
+      vThick = thick; vAlt = gr.x / uTop; vXZ = position.xz;
+      vec4 mv = modelViewMatrix * vec4(position.x, y, position.z, 1.0);
+      vDist = length(mv.xyz);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: NOISE + CLOUD_FN + `
+    uniform vec3 uLight, uSky; uniform vec2 uFog; uniform float uScale, uN, uC, uMaxH; uniform sampler2D tObjShadow;
+    varying float vThick, vAlt, vDist; varying vec2 vXZ; varying vec3 vN;
+    // crowns of mixed sizes (about 6-14 m), unevenly spaced: rounded humps from two scattered
+    // layers of crowns over a warped plane (so no regular pattern shows), some crowns missing (a
+    // gap, darker), and a little leafy grain on top. A single regular layer read as scales.
+    float dome(vec2 c, float salt) {
+      vec2 b = floor(c), f = fract(c);
+      float best = 0.0;
+      for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+        vec2 o = vec2(float(i), float(j)), id = b + o + salt;
+        vec2 pt = o + 0.15 + 0.7 * vec2(hash(id), hash(id + 7.1));
+        float r = 0.45 + 0.5 * hash(id + 3.3);
+        float d = length(pt - f) / r;
+        float hgt = hash(id + 9.9) < 0.15 ? 0.25 : 0.6 + 0.4 * hash(id + 5.5);
+        best = max(best, (1.0 - d * d) * hgt);
+      }
+      return clamp(best, 0.0, 1.0);
+    }
+    float crowns(vec2 q) {
+      vec2 w = q + (vec2(vnoise(q * 1.3), vnoise(q * 1.3 + 4.7)) - 0.5) * 0.7;
+      float h = clamp(dome(w * 3.0, 0.0) * (0.45 + 0.2 * vnoise(q * 1.7)) + dome(w * 5.1, 31.0) * 0.45, 0.0, 1.0);
+      return h * 0.85 + vnoise(q * 22.0) * 0.15;
+    }
+    void main() {
+      if (vThick < 0.02) discard;
+      vec2 q = vXZ * uScale;
+      // single crowns are shown only while a crown covers a few pixels; smaller than that they
+      // flicker into dark wavy lines, so they fade into their average shade
+      float near = 1.0 - smoothstep(0.06, 0.16, length(fwidth(q)) * 3.0);
+      float e = 0.01, h0 = crowns(q), hx = crowns(q + vec2(e, 0.0)), hz = crowns(q + vec2(0.0, e));
+      vec3 n = normalize(normalize(vN) + vec3(h0 - hx, 0.0, h0 - hz) / e * 0.03 * near);
+      // conifer higher up, broadleaf lower down, in patches
+      float pat = vnoise(q * 0.8 + 7.0);
+      float conifer = smoothstep(0.4, 0.55, vAlt + (pat - 0.5) * 0.2);
+      vec3 broad = vec3(0.36, 0.53, 0.25), conif = vec3(0.2, 0.37, 0.25);
+      vec3 col = mix(broad, conif, conifer) * (0.84 + 0.32 * vnoise(q * 1.9 + 2.0));
+      // hollows between crowns are darker (light cannot get down into them)
+      col *= mix(0.86, 0.5 + 0.6 * h0, near);
+      col *= mix(0.8, 1.0, smoothstep(0.02, 0.5, vThick));     // the thin edge of the wood
+      float d = max(dot(n, uLight), 0.0);
+      vec3 lit = col * (0.4 + 0.78 * d) + vec3(0.03, 0.05, 0.08) * n.y;
+      lit *= 1.0 - 0.45 * cloudShade(vXZ);
+      lit *= 1.0 - 0.6 * texture2D(tObjShadow, (vXZ + uC) / (uN - 1.0)).a;
+      float haze = smoothstep(uFog.x, uFog.y, vDist);
+      gl_FragColor = vec4(mix(lit, uSky, haze * 0.35), 1.0);
+    }`,
+});
+const canopy = new THREE.Mesh(mesh, canopyMat);
+canopy.frustumCulled = false;
+scene.add(canopy);
+
 // Base slab under the map so it reads as a model on a table.
 const slab = new THREE.Mesh(new THREE.BoxGeometry(N - 1, 6, N - 1),
   new THREE.MeshBasicMaterial({ color: 0x0a1a3a }));
@@ -1267,7 +1370,9 @@ function drawVillages(list) {
       if (w && !inWater) { inWater = true; dryX = px; dryY = py; }
       if (!w && inWater) {
         inWater = false;
-        if (bridgeList.length < 400) bridgeList.push([dryX, dryY, nx, ny]);
+        // a bridge only where the road crosses the water fairly straight: one running along a
+        // stream would be a long plank lying down the stream
+        if (bridgeList.length < 400 && Math.hypot(nx - dryX, ny - dryY) <= 1.8 * Math.max(1, k)) bridgeList.push([dryX, dryY, nx, ny]);
       }
       px = nx; py = ny;
     }
@@ -1384,122 +1489,6 @@ function rebuildSprings(list, stones = []) {
     ring.position.set(x - c, h + 0.3, y - c);
     springGroup.add(dot, ring);
   }
-}
-
-// ---- trees up close ----
-// Near the camera the forest is real 3D trees: conifers (two stacked cones on a short trunk) higher
-// up and on steep ground, broadleaf trees (a lumpy round crown on a trunk) lower down, each with
-// its own size, turn and shade of green, as many per cell as the forest cover says (about one per
-// 12 m at full cover, thinning with distance from the middle of the view). Farther away the canopy
-// is a texture. Trees are about 1.4 times life size, like the houses are drawn larger than life.
-function treeGeometry(kind) {
-  const parts = [];
-  const add = (g, color, dy, crown) => {
-    g = g.toNonIndexed();
-    g.translate(0, dy, 0);
-    const pos = g.attributes.position.array, nrm = g.attributes.normal.array, col = new Float32Array(pos.length);
-    for (let i = 0; i < pos.length; i += 3) {
-      if (crown) {   // a lumpy crown: each corner pushed in or out by a value fixed to its position
-        const r = Math.sin(pos[i] * 41.3 + pos[i + 1] * 17.9 + pos[i + 2] * 29.1) * 43758.5453;
-        const f = 1 + (r - Math.floor(r) - 0.5) * 0.22;
-        const cx = pos[i], cy = pos[i + 1] - crown, cz = pos[i + 2];
-        pos[i] = cx * f; pos[i + 1] = crown + cy * f; pos[i + 2] = cz * f;
-        const l = Math.hypot(cx, cy, cz) || 1;
-        nrm[i] = cx / l; nrm[i + 1] = cy / l; nrm[i + 2] = cz / l;   // smooth, rounded shading
-      }
-      col[i] = color[0]; col[i + 1] = color[1]; col[i + 2] = color[2];
-    }
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    parts.push(g);
-  };
-  const bark = [0.42, 0.33, 0.25], leaf = [1, 1, 1];
-  add(new THREE.CylinderGeometry(0.035, 0.05, 0.3, 5), bark, 0.15, 0);
-  if (kind === 0) {
-    add(new THREE.ConeGeometry(0.26, 0.55, 8), leaf, 0.42, 0);
-    add(new THREE.ConeGeometry(0.19, 0.45, 8), leaf, 0.72, 0);
-  } else {
-    add(new THREE.IcosahedronGeometry(0.3, 2).scale(1, 0.85, 1), leaf, 0.6, 0.6);
-  }
-  const n = parts.reduce((a, g) => a + g.attributes.position.count, 0);
-  const pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), col = new Float32Array(n * 3);
-  let o = 0;
-  for (const g of parts) {
-    pos.set(g.attributes.position.array, o); nrm.set(g.attributes.normal.array, o); col.set(g.attributes.color.array, o);
-    o += g.attributes.position.array.length;
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  return g;
-}
-const MAX_TREES = 9000;
-const treeMat = objectMaterial(2);
-const treeMeshes = [0, 1].map((kind) => {
-  const m = new THREE.InstancedMesh(treeGeometry(kind), treeMat, MAX_TREES);
-  m.count = 0; m.frustumCulled = false;
-  m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_TREES * 3), 3);
-  return m;
-});
-const treeGroup = new THREE.Group();
-treeGroup.add(...treeMeshes);
-treeGroup.visible = false;
-scene.add(treeGroup);
-const treeState = { x: -1e9, y: -1e9, R: 0, at: 0 };
-function updateTrees(now, camDist) {
-  const show = look === 'natural' && camDist < N * 0.5;
-  treeGroup.visible = show;
-  const u = naturalTerrainMat.uniforms;
-  if (!show) {
-    u.uTreeR.value = 0;
-    if (shadowTrees.length) { shadowTrees = []; drawObjectShadows(); }
-    return;
-  }
-  const k = N / 192, cx = controls.target.x + C, cy = controls.target.z + C;
-  const R = Math.max(10 * k, camDist * 0.9);
-  const moved = Math.hypot(cx - treeState.x, cy - treeState.y);
-  if (moved < R * 0.12 && Math.abs(R - treeState.R) < R * 0.15 && now - treeState.at < 2000) return;
-  Object.assign(treeState, { x: cx, y: cy, R, at: now });
-  u.uTreeC.value.set(cx - C, cy - C); u.uTreeR.value = R;
-  const cellM = 1500 / 42 / k, per = Math.min(10, (cellM / 12) ** 2);
-  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), p3 = new THREE.Vector3(), s3 = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-  const tint = new THREE.Color();
-  const count = [0, 0];
-  shadowTrees = [];
-  const x0 = Math.max(1, Math.floor(cx - R * 1.25)), x1 = Math.min(N - 2, Math.ceil(cx + R * 1.25));
-  const y0 = Math.max(1, Math.floor(cy - R * 1.25)), y1 = Math.min(N - 2, Math.ceil(cy + R * 1.25));
-  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-    const i = y * N + x, tv = groundT[i];
-    if (tv < 0.3 || waterSeen[i] > 0.05) continue;
-    const keep = Math.min(1, 1.25 - Math.hypot(x - cx, y - cy) / R);
-    if (keep <= 0) continue;
-    const nT = Math.floor(tv * per * keep + hash(x, y));
-    const alt = groundH[i] / TOP, steep = Math.abs(groundH[i + 1] - groundH[i - 1]) + Math.abs(groundH[i + N] - groundH[i - N]);
-    for (let j = 0; j < nT; j++) {
-      const px = x + hash(i, j + 10) - 0.5, py = y + hash(i, j + 30) - 0.5;
-      if (waterSeen[Math.round(py) * N + Math.round(px)] > 0.05) continue;
-      const kind = alt > 0.42 || steep > 0.9 * k || hash(i, j + 50) < 0.3 ? 0 : 1;
-      if (count[kind] >= MAX_TREES) continue;
-      const h = ((14 + 9 * hash(i, j + 70)) * 1.4) / cellM;   // metres to cells
-      p3.set(px - C, surfaceAt(px, py)[0] - 0.02 * h, py - C);
-      q.setFromAxisAngle(up, hash(i, j + 90) * 6.28);
-      s3.set(h * (0.85 + 0.3 * hash(i, j + 110)), h, h * (0.85 + 0.3 * hash(i, j + 130)));
-      m4.compose(p3, q, s3);
-      const mesh = treeMeshes[kind], c = count[kind]++;
-      shadowTrees.push([px, py, h, (kind ? 0.32 : 0.26) * h]);
-      mesh.setMatrixAt(c, m4);
-      const v = hash(i, j + 150);
-      if (kind === 0) tint.setHSL(0.37 + 0.04 * (v - 0.5), 0.38, 0.27 + 0.08 * hash(i, j + 170));
-      else tint.setHSL(0.27 + 0.07 * (v - 0.5), 0.48, 0.26 + 0.1 * hash(i, j + 170));
-      mesh.setColorAt(c, tint);
-    }
-  }
-  treeMeshes.forEach((m, kind) => {
-    m.count = count[kind];
-    m.instanceMatrix.needsUpdate = true;
-    m.instanceColor.needsUpdate = true;
-  });
-  drawObjectShadows();
 }
 
 // ---- touches: what the player did, drawn so it can be seen ----
@@ -1703,6 +1692,7 @@ function applyLook(name) {
   look = name;
   const L = looks[name];
   terrain.material = L.terrain;
+  canopy.visible = !!L.day;
   water.material = L.water;
   scene.background = L.bg;
   slab.material.color.setHex(L.slab);
@@ -1882,7 +1872,6 @@ renderer.setAnimationLoop((now) => {
   naturalTerrainMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
   naturalWaterMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
   updateClouds(now, camDist);
-  updateTrees(now, camDist);
   updateEffects(now);
   renderWithClouds(camDist);
   frame++;
