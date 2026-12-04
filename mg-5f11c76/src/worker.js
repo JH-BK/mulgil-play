@@ -1,0 +1,189 @@
+// Runs the simulation off the main thread, so the picture stays smooth on slow phones; when the
+// phone cannot keep up, the simulated time just runs slower.
+// Everything the screen needs per frame is prepared here (how deep to draw the water and how visible
+// it is), so the main thread only hands small grids to the GPU, which smooths and shades them.
+const YEAR = 30;          // one year in simulated seconds (as in core/mulgil.h)
+
+const DT = 0.05;
+const RATE = 12;          // simulated seconds per real second at normal speed (0.2 s per 60 Hz frame)
+const BATCH_MS = 12;      // longest stretch of work before checking messages again
+// Next turn of the loop without the 4 ms minimum (or worse) that browsers put on chained
+// setTimeout(0); messages from the page still get handled between turns.
+const tick = new MessageChannel();
+tick.port1.onmessage = () => loop();
+const soon = () => tick.port2.postMessage(null);
+
+let N = 0;
+let fast = false;
+let simClock = 0, wallStart = 0;
+let lastTerrainSent = -1;
+const pool = [];          // snapshot buffers handed back by the main thread
+let wanted = false;
+let running = false;
+let lastSnap = 0;
+let perf = null;      // ?perf: step and snapshot timings in the console
+
+function buffers() {
+  return pool.pop() || {
+    dep: new Float32Array(N * N), vis: new Float32Array(N * N), spd: new Float32Array(N * N), trace: new Float32Array(N * N), lake: new Float32Array(N * N),
+  };
+}
+
+// ---- the engine: the C++ core (core/*.cpp) as WebAssembly ----
+// The model and the water picture live only there; the same code will run in the Godot build.
+// Two builds of it: with SIMD (four numbers per instruction) for browsers that have it, and
+// without for older ones (Safari before 16.4, for example).
+let Core = null;          // the WebAssembly module, once loaded
+let eng = null;
+let stepCount = 0;
+// a tiny module that uses a SIMD instruction: it validates only where SIMD is supported
+const SIMD_TEST = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]);
+async function loadCore(noSimd) {
+  const simd = !noSimd && WebAssembly.validate(SIMD_TEST);
+  const { default: createCore } = await import(simd ? './core/mulgil-core.mjs' : './core/mulgil-core-nosimd.mjs');
+  Core = await createCore();
+}
+
+function wasmEngine(seed) {
+  const M = Core, n = N * N;
+  const c = M._mg_new(N, seed);
+  // views are made fresh each time: the module's memory can grow and move
+  const grid = (k) => new Float32Array(M.HEAPF32.buffer, M._mg_grid(c, k), n);
+  const disp = (k) => new Float32Array(M.HEAPF32.buffer, M._mg_disp(c, k), n);
+  const TOOLS = { stone: 0, rain: 1, tree: 2, spring: 3 };
+  return {
+    kind: 'wasm',
+    year: () => M._mg_year(c),
+    step: (dt) => M._mg_step(c, dt, 1),
+    prepare: (b) => {
+      M._mg_prepare(c);
+      b.dep.set(disp(0)); b.vis.set(disp(1)); b.spd.set(disp(2)); b.trace.set(disp(3)); b.lake.set(disp(4));
+      b.lines = new Float32Array(M.HEAPF32.buffer, M._mg_lines(c), M._mg_lines_len(c)).slice();
+    },
+    state: (sel) => JSON.parse(M.UTF8ToString(M._mg_state(c, sel || 0))),
+    terrain: () => ({ H: grid(0).slice(), D: grid(1).slice(), F: grid(2).slice(), T: grid(3).slice(), works: grid(4).slice(), safe: grid(13).slice() }),
+    dirty: () => M._mg_terrain_dirty(c, 0) === 1,
+    clearDirty: () => { M._mg_terrain_dirty(c, 1); },
+    touch: (tool, x, y) => M._mg_touch(c, TOOLS[tool] ?? 3, x, y),
+    demo: (k) => M._mg_demo(c, k),
+    free: () => M._mg_free(c),
+  };
+}
+
+let selected = 0;          // the picked village, whose story goes with every picture
+function snapshot() {
+  const b = buffers();
+  eng.prepare(b);
+  const msg = { type: 'snap', b, ...eng.state(selected) };
+  if (!selected) msg.story = null;
+  const transfer = [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer, b.lake.buffer, b.lines.buffer];
+  // The ground changes slowly: send it about twice a second when it has changed.
+  if (eng.dirty() && stepCount - lastTerrainSent > 40) {
+    msg.terrain = eng.terrain();
+    transfer.push(...Object.values(msg.terrain).map((a) => a.buffer));
+    eng.clearDirty();
+    lastTerrainSent = stepCount;
+  }
+  postMessage(msg, transfer);
+}
+
+
+function loop() {
+  if (!running) return;
+  const now = performance.now();
+  const rate = RATE * (fast ? 3 : 1);
+  const due = ((now - wallStart) / 1000) * rate;
+  const t0 = performance.now();
+  while (simClock < due && performance.now() - t0 < BATCH_MS) {
+    eng.step(DT);
+    stepCount++;
+    simClock += DT;
+    if (perf) perf.steps++;
+  }
+  if (perf) {
+    perf.busy += performance.now() - t0;
+    if (now - perf.t > 3000) {
+      postMessage({ type: "perf", text: `worker (${eng.kind}) steps/s ${(perf.steps * 1000 / (now - perf.t)).toFixed(0)} (target ${(RATE * (fast ? 3 : 1) / DT).toFixed(0)}), ms/step ${(perf.busy / Math.max(1, perf.steps)).toFixed(2)}, snapshot ms ${(perf.snapMs / Math.max(1, perf.snaps)).toFixed(2)} x${perf.snaps}` });
+      perf.t = now; perf.steps = 0; perf.busy = 0; perf.snapMs = 0; perf.snaps = 0;
+    }
+  }
+  // Fell far behind (slow phone): stop trying to catch up and just run as fast as it can.
+  if (due - simClock > 1) { wallStart = now - (simClock / rate) * 1000; }
+  // a new picture at most 30 times a second: the screen still draws at 60, and preparing a
+  // picture costs about as much as a simulation step
+  if (wanted && now - lastSnap >= 33) {
+    wanted = false; lastSnap = now;
+    const s0 = performance.now();
+    snapshot();
+    if (perf) { perf.snapMs += performance.now() - s0; perf.snaps++; }
+  }
+  if (simClock < due) soon(); else setTimeout(loop, 4);
+}
+
+function startWorld(seed, years) {
+  running = false;
+  if (eng) eng.free();
+  eng = wasmEngine(seed);
+  stepCount = 0;
+  lastTerrainSent = -1;
+  // Running ahead (?years) uses twice the time step: it stays stable, and after 60 years the
+  // villages, people and soil land where the normal step puts them (standing water a little
+  // higher, which settles within moments once the normal step takes over). Half the waiting.
+  const DT_FF = 0.1;
+  const steps = Math.round((years * YEAR) / DT_FF);
+  const ffStart = performance.now();
+  let done = 0;
+  postMessage({ type: 'world', seed, engine: eng.kind, terrain: eng.terrain() });
+  const ff = () => {
+    const t0 = performance.now();
+    while (done < steps && performance.now() - t0 < 50) { eng.step(DT_FF); done++; stepCount++; }
+    if (done < steps) {
+      postMessage({ type: 'progress', year: eng.year() });
+      setTimeout(ff, 0);
+      return;
+    }
+    if (steps) {
+      if (perf) postMessage({ type: 'perf', text: `ran ${years} years in ${((performance.now() - ffStart) / 1000).toFixed(1)} s` });
+      const t = eng.terrain();
+      postMessage({ type: 'terrain', terrain: t }, Object.values(t).map((a) => a.buffer));
+      eng.clearDirty();
+    }
+    simClock = 0;
+    wallStart = performance.now();
+    running = true;
+    wanted = true;
+    loop();
+  };
+  ff();
+}
+
+onmessage = async (e) => {
+  const m = e.data;
+  if (m.type === 'init') {
+    N = m.N;
+    if (m.perf) perf = { t: performance.now(), steps: 0, busy: 0, snapMs: 0, snaps: 0 };
+    try { await loadCore(m.noSimd); } catch (err) { postMessage({ type: 'fail', text: String(err) }); return; }
+    startWorld(m.seed, m.years || 0);
+    for (const q of queued) onmessage({ data: q });
+    queued = null;
+    return;
+  }
+  // messages that arrive while the core is still loading wait their turn
+  if (queued) { queued.push(m); return; }
+  if (m.type === 'new') startWorld(m.seed, 0);
+  else if (m.type === 'want') { if (m.b) pool.push(m.b); wanted = true; }
+  else if (m.type === 'fast') {
+    // keep the simulated clock continuous when the speed changes
+    const now = performance.now();
+    fast = m.on;
+    wallStart = now - (simClock / (RATE * (fast ? 3 : 1))) * 1000;
+  }
+  else if (m.type === 'touch') {
+    const r = eng.touch(m.tool, m.x, m.y);
+    if (r === 1) postMessage({ type: 'nope' });
+    else if (r === 0) lastTerrainSent = -1e9; // show a new stone at once
+  }
+  else if (m.type === 'select') selected = m.id || 0;
+  else if (m.type === 'demo') eng.demo(m.count);
+};
+let queued = [];

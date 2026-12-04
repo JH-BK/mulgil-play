@@ -13,6 +13,7 @@ export const TEXT = {
     clock: (y, s) => `${y}년 · ${s}`,
     clockVillages: (y, s, n, p) => `${y}년 · ${s}\n마을 ${n}곳 ${p}명`,
     computing: (y) => `${y}년까지 계산 중`,
+    noCore: '이 브라우저에서는 시뮬레이션을 불러오지 못했어요',
     meaning: (m) => `이름 풀이: ${m}`,
     now: (pop, peak, cap) => `${pop}명 · 가장 많을 때 ${peak}명 · 땅이 먹여 살릴 수 있는 수 ${cap}명`,
     ruinNow: (y, peak) => `폐허 · ${y}년에 비었어요 · 가장 많을 때 ${peak}명`,
@@ -31,6 +32,7 @@ export const TEXT = {
     clock: (y, s) => `Year ${y} · ${s}`,
     clockVillages: (y, s, n, p) => `Year ${y} · ${s}\n${n} villages · ${p} people`, // two lines: too long for one on a phone
     computing: (y) => `Computing to year ${y}`,
+    noCore: 'The simulation could not be loaded in this browser',
     meaning: (m) => m,
     now: (pop, peak, cap) => `${pop} people · peak ${peak} · the land can feed ${cap}`,
     ruinNow: (y, peak) => `Ruins · abandoned in year ${y} · peak ${peak}`,

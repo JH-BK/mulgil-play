@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { peakHeight } from './sim.js';
+// the highest peak in cells: 42 at the 192 grid, in proportion on others (as in core/mulgil.h)
+const peakHeight = (N) => 42 * N / 192;
 import { TEXT, storyLine, pickLang } from './i18n.js';
 
 const params = new URLSearchParams(location.search);
@@ -60,9 +61,14 @@ function gridTexture() {
   t.needsUpdate = true;
   return t;
 }
-const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture() };
+const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture(), lake: gridTexture() };
 function setGrid(t, data) { t.image.data.set(data); t.needsUpdate = true; }
+// rivers as smooth ribbons (natural look; see drawRivers), or ?rivers=grid for the older drawing
+// straight from the grid of cells
+const RIVER_LINES = params.get('rivers') !== 'grid';
+const blankTex = new THREE.DataTexture(new Uint8Array(4), 1, 1); blankTex.needsUpdate = true;
 const gridUniforms = {
+  tRiver: { value: blankTex },
   tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works }, tTrace: { value: tex.trace },
   tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd },
   uN: { value: N }, uC: { value: C }, uTop: { value: TOP }, uDetail: { value: 0.35 * N / 192 },
@@ -174,6 +180,7 @@ const TERRAIN_VS = GRID + `
     gl_Position = projectionMatrix * mv;
   }`;
 const WATER_VS = GRID + `
+  uniform sampler2D tRiver;
   varying float vW, vS, vDist, vDepth; varying vec3 vN, vView, vPos; varying vec2 vFlow;
   void main() {
     vec2 g = position.xz + uC;
@@ -184,6 +191,14 @@ const WATER_VS = GRID + `
     float l0 = lin(tH, g) + lin(tDep, g);
     float lx = lin(tH, g + vec2(e, 0.0)) + lin(tDep, g + vec2(e, 0.0));
     float lz = lin(tH, g + vec2(0.0, e)) + lin(tDep, g + vec2(0.0, e));
+    // A narrow stream on a slope: the straight line between two cells' levels passes under the
+    // curved ground between them, and the stream showed as a row of beads. Where the cells around
+    // hold water of their own (depth above zero), the surface stays just above the curved ground.
+    float sT, fT;
+    float lift = groundAt(g, sT, fT).x + 0.004 * uN / 192.0;
+    float own = smoothstep(0.0, 0.004 * uN / 192.0, lin(tDep, g));
+    own = max(own, smoothstep(0.05, 0.3, texture2D(tRiver, g / (uN - 1.0)).a));   // under a river ribbon
+    l0 = max(l0, mix(l0, lift, own));
     vec3 p = vec3(position.x, l0, position.z);
     vW = lin(tVis, g); vS = lin(tSpd, g); vPos = p;
     vN = normalize(vec3(-(lx - l0) / e, 1.0, -(lz - l0) / e));
@@ -271,7 +286,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + CLOUD_FN + `
     uniform float uMaxH, uSnow, uScale, uN, uC; uniform vec3 uLight, uSky; uniform vec2 uFog;
-    uniform sampler2D tObjShadow, tRoad, tH;
+    uniform sampler2D tObjShadow, tRoad, tH, tRiver;
     // the slope of the ground (uphill, rise per cell) at a world point, over four cells
     float hAt(vec2 g) { return texelFetch(tH, ivec2(clamp(g, vec2(0.0), vec2(uN - 1.0))), 0).r; }
     vec2 fieldSlope(vec2 xz) {
@@ -280,6 +295,8 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
     }
     varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
+      // wet ground: standing water from the grid, running water from the river ribbons
+      float wetAll = max(vWet, texture2D(tRiver, (vXZ + uC) / (uN - 1.0)).a * 0.25);
       vec3 n = normalize(vN);
       float t = clamp(vH / uMaxH, 0.0, 1.0);
       float slope = 1.0 - n.y;                       // 0 flat, ~0.3 at 45 degrees
@@ -308,7 +325,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       // a crisp, ragged forest edge: a narrow cut-off shifted by fine noise, anti-aliased to a pixel
       float edgeN = vnoise(q * 1.7) * 0.6 + vnoise(q * 4.3) * 0.4;
       // no forest under water that is drawn (a flood, a new lake): the trees stop at the shore
-      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.03, 0.08, vWet) * 1.5;
+      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.03, 0.08, wetAll) * 1.5;
       float fw = max(fwidth(fv), 0.01);
       float inWoods = smoothstep(0.5 - fw, 0.5 + fw, fv);
       // the canopy up close: clumps of crowns with darker gaps, in a few tones of green. (Round
@@ -365,7 +382,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       float sn = smoothstep(uSnow, uSnow + 0.05, t + (nz - 0.5) * 0.08) * (1.0 - smoothstep(0.42, 0.62, slope));
       col = mix(col, snow, sn);
       // an old river course the water has left: a darker, damp-meadow strip
-      float old = smoothstep(0.12, 0.6, vTrace) * (1.0 - smoothstep(0.02, 0.12, vWet));
+      float old = smoothstep(0.12, 0.6, vTrace) * (1.0 - smoothstep(0.02, 0.12, wetAll));
       col = mix(col, col * vec3(0.80, 0.90, 0.82), old * 0.7);
       // works built by villages: an earth levee (1) is a pale grassy bank, a weir (2) grey stone
       float lev = smoothstep(0.3, 0.8, vWorks) * (1.0 - smoothstep(1.2, 1.6, vWorks));
@@ -379,7 +396,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
         col = mix(col, dirt, smoothstep(0.05, 0.6, road) * 0.9);
       }
       // ground along the water is damp: darker and a little greener, so the shore blends in
-      col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.02, 0.2, vWet));
+      col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.02, 0.2, wetAll));
       // a cloud overhead takes the direct sun, not the light of the sky
       float shade = cloudShadow(vec3(vXZ.x, vH, vXZ.y), uLight);
       float d = max(dot(n, uLight), 0.0) * (1.0 - 0.8 * shade);
@@ -399,7 +416,7 @@ const naturalWaterMat = new THREE.ShaderMaterial({
   uniforms: { ...gridUniforms, ...cloudUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) } },
   vertexShader: WATER_VS,
   fragmentShader: NOISE + CLOUD_FN + `
-    uniform vec3 uLight, uSky; uniform float uTime, uN; uniform vec2 uFog;
+    uniform vec3 uLight, uSky; uniform float uTime, uN; uniform vec2 uFog; uniform sampler2D tRiver;
     ` + VIS_CR + `
     varying float vS, vDist, vDepth; varying vec3 vN, vView, vPos; varying vec2 vFlow;
     // a ripple height: two layers of smooth noise drifting different ways, so there is no
@@ -409,7 +426,9 @@ const naturalWaterMat = new THREE.ShaderMaterial({
     }
     void main() {
       float vW = visCR(vPos.xz + uC);
-      if (vW < 0.04) discard;
+      // a river ribbon: alpha 1 inside, its depth (0-1) in green
+      vec4 rb = texture2D(tRiver, (vPos.xz + uC) / (uN - 1.0));
+      if (vW < 0.04 && rb.a < 0.3) discard;
       vec3 n = normalize(vN);
       // small moving ripples in the shading only, about the same size in metres on any grid,
       // fading out with distance before they shimmer
@@ -437,6 +456,7 @@ const naturalWaterMat = new THREE.ShaderMaterial({
       // Colour from the real depth: shallow water shows its bed (sand and gravel, a little green),
       // deeper water turns blue-green and then dark, as light is taken up on the way down and back.
       float depthM = max(vDepth, 0.0) * 1500.0 / 42.0 * 192.0 / uN;
+      depthM = max(depthM, (0.25 + 1.6 * rb.g) * smoothstep(0.3, 0.8, rb.a));
       float absorb = 1.0 - exp(-depthM / 1.2);
       vec3 bed = vec3(0.47, 0.53, 0.46), shallowC = vec3(0.3, 0.55, 0.58), deepC = vec3(0.1, 0.3, 0.43);
       vec3 col = mix(mix(bed, shallowC, smoothstep(0.0, 0.25, absorb)), deepC, smoothstep(0.3, 1.0, absorb));
@@ -452,13 +472,148 @@ const naturalWaterMat = new THREE.ShaderMaterial({
       float haze = smoothstep(uFog.x, uFog.y, vDist);
       // a crisp edge (about a pixel wide whatever the distance) with a thin light rim where it
       // meets the land; shallow water still lets the ground show through
-      float ew = max(fwidth(vW), 0.004);
-      float a = smoothstep(0.07 - ew, 0.07 + ew, vW) * (0.62 + 0.36 * depth);
-      float rim = 1.0 - smoothstep(0.07 + ew, 0.07 + ew * 3.0, vW);
+      float ew = max(fwidth(vW), 0.004), er = max(fwidth(rb.a), 0.02);
+      float aL = smoothstep(0.07 - ew, 0.07 + ew, vW), aR = smoothstep(0.5 - er, 0.5 + er, rb.a);
+      float a = max(aL, aR) * (0.62 + 0.36 * depth);
+      // the light rim only on the outer edge of lakes and ribbons together, not where one meets the other
+      float rim = max((1.0 - smoothstep(0.07 + ew, 0.07 + ew * 3.0, vW)) * aL * (1.0 - aR), (1.0 - smoothstep(0.5 + er, 0.5 + er * 3.0, rb.a)) * aR * (1.0 - aL));
       col = mix(col, vec3(0.86, 0.93, 0.95), rim * 0.25);
       gl_FragColor = vec4(mix(col, uSky, haze * 0.35), a);
     }`,
 });
+
+// River ribbons: the C++ core hands over each river's centre line with its flow (Display::
+// traceLines). Here each line is smoothed (Chaikin's corner cutting, twice: the lines run from cell
+// to cell in eight directions), its flow kept from shrinking downstream, and it is painted as a
+// ribbon whose width grows with the square root of the flow (as real channels widen downstream,
+// width ~ discharge^0.5) onto a picture four times finer than the grid. Each new painting is
+// blended into the last (30% at a time, about seven times a second), so a river that shifts glides
+// instead of jumping a cell at a time, and joined pieces never part: a line is one stroke.
+const RIVER_S = Math.min(1024, 4 * N);
+const RIVER_SHOW = +(params.get('rivershow') || 0.05);   // flow from which a channel is drawn
+const riverFresh = document.createElement('canvas'), riverAcc = document.createElement('canvas');
+riverFresh.width = riverFresh.height = riverAcc.width = riverAcc.height = RIVER_S;
+const riverFreshCtx = riverFresh.getContext('2d'), riverAccCtx = riverAcc.getContext('2d');
+const riverTex = new THREE.CanvasTexture(riverAcc);
+riverTex.flipY = false;
+let riverFirst = true, riverTick = 0;
+function drawRivers(L) {
+  const g = riverFreshCtx, S = RIVER_S, sc = S / (N - 1), k = N / 192;
+  g.clearRect(0, 0, S, S);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  // segments are gathered by width (a dozen steps) and depth, and stroked a group at a time
+  const groups = new Map();
+  for (let p = 0; p < L.length;) {
+    const n = L[p];
+    let pts = [];
+    let qmax = 0;
+    for (let j = 0; j < n; j++) {
+      const q = Math.max(L[p + 3 + 3 * j], qmax);          // the flow does not shrink downstream
+      qmax = Math.max(qmax, q);
+      pts.push([L[p + 1 + 3 * j], L[p + 2 + 3 * j], q]);
+    }
+    p += 1 + 3 * n;
+    for (let it = 0; it < 2; it++) {
+      const out = [pts[0]];
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i], b = pts[i + 1];
+        out.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1], 0.75 * a[2] + 0.25 * b[2]],
+                 [0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1], 0.25 * a[2] + 0.75 * b[2]]);
+      }
+      out.push(pts[pts.length - 1]);
+      pts = out;
+    }
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const q = (pts[i][2] + pts[i + 1][2]) / 2;
+      // small headwater channels (a metre or two wide, under the trees) are not drawn: a stream
+      // shows from where it carries a visible flow on, and since flow only grows downstream it
+      // stays unbroken from there
+      if (q < RIVER_SHOW) continue;
+      const w = Math.min(3, Math.max(0.4, 0.35 * Math.sqrt(q / 0.025))) * k;   // cells
+      const wb = Math.round(w * sc * 2) / 2, db = Math.round(Math.sqrt(Math.min(q, 0.5) / 0.5) * 8);
+      const key = wb * 100 + db;
+      let gr = groups.get(key);
+      if (!gr) groups.set(key, gr = { w: wb, d: db, seg: [] });
+      gr.seg.push(pts[i][0] * sc, pts[i][1] * sc, pts[i + 1][0] * sc, pts[i + 1][1] * sc);
+    }
+  }
+  for (const gr of [...groups.values()].sort((a, b) => a.w - b.w)) {
+    g.lineWidth = Math.max(1, gr.w);
+    g.strokeStyle = `rgb(255,${Math.round(gr.d * 255 / 8)},0)`;
+    g.beginPath();
+    for (let i = 0; i < gr.seg.length; i += 4) { g.moveTo(gr.seg[i], gr.seg[i + 1]); g.lineTo(gr.seg[i + 2], gr.seg[i + 3]); }
+    g.stroke();
+  }
+  const a = riverAccCtx, f = riverFirst ? 1 : 0.15;
+  riverFirst = false;
+  a.globalCompositeOperation = 'destination-out';
+  a.fillStyle = `rgba(0,0,0,${f})`;
+  a.fillRect(0, 0, S, S);
+  a.globalCompositeOperation = 'lighter';
+  a.globalAlpha = f;
+  a.drawImage(riverFresh, 0, 0);
+  a.globalAlpha = 1;
+  a.globalCompositeOperation = 'source-over';
+  riverTex.needsUpdate = true;
+}
+if (RIVER_LINES) {
+  // the natural look draws running water from the ribbons and standing water from the lake grid
+  naturalWaterMat.uniforms.tVis = { value: tex.lake };
+  naturalTerrainMat.uniforms.tVis = { value: tex.lake };
+  naturalWaterMat.uniforms.tRiver = { value: riverTex };
+  naturalTerrainMat.uniforms.tRiver = { value: riverTex };
+} else naturalTerrainMat.uniforms.tRiver = { value: blankTex };
+
+// ?debug: window.__water() measures the running water as the screen draws it (both ways, on a
+// 512 x 512 raster of the map, standing water left out): how many separate pieces, how many tiny
+// ones, how many pixels, and the share of pixels that changed since the last call.
+if (params.has('debug')) {
+  let prev = null;
+  window.__water = () => {
+    const R = 512, mask = new Uint8Array(R * R), lake = tex.lake.image.data, vis = tex.vis.image.data;
+    const at = (d, gx, gy) => {   // bilinear, as the GPU reads it
+      const x0 = Math.min(N - 2, Math.floor(gx)), y0 = Math.min(N - 2, Math.floor(gy)), fx = gx - x0, fy = gy - y0;
+      const i = y0 * N + x0;
+      return (d[i] * (1 - fx) + d[i + 1] * fx) * (1 - fy) + (d[i + N] * (1 - fx) + d[i + N + 1] * fx) * fy;
+    };
+    const img = RIVER_LINES ? riverAccCtx.getImageData(0, 0, RIVER_S, RIVER_S).data : null;
+    let px = 0;
+    for (let y = 0; y < R; y++) for (let x = 0; x < R; x++) {
+      const gx = x * (N - 1) / R, gy = y * (N - 1) / R;
+      // ribbons: any covered pixel of the finer picture in this one (thin lines are not chopped);
+      // standing water is left out only for the grid drawing, which cannot tell the two apart
+      let on;
+      if (RIVER_LINES) {
+        const f = RIVER_S / R, x0 = Math.floor(x * f), y0 = Math.floor(y * f);
+        on = false;
+        for (let yy = y0; yy < y0 + f && !on; yy++) for (let xx = x0; xx < x0 + f; xx++) if (img[(yy * RIVER_S + xx) * 4 + 3] > 127) { on = true; break; }
+      } else {
+        if (at(lake, gx, gy) > 0.07) continue;
+        on = at(vis, gx, gy) > 0.07;
+      }
+      if (on) { mask[y * R + x] = 1; px++; }
+    }
+    const seen = new Uint8Array(R * R);
+    let pieces = 0, small = 0;
+    for (let s0 = 0; s0 < R * R; s0++) {
+      if (!mask[s0] || seen[s0]) continue;
+      pieces++; let size = 0; const q = [s0]; seen[s0] = 1;
+      while (q.length) {
+        const i = q.pop(), x = i % R; size++;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const j = i + dy * R + dx;
+          if (x + dx < 0 || x + dx >= R || j < 0 || j >= R * R || seen[j] || !mask[j]) continue;
+          seen[j] = 1; q.push(j);
+        }
+      }
+      if (size < 16) small++;
+    }
+    let changed = 0, union = 0;
+    if (prev) for (let i = 0; i < R * R; i++) { if (mask[i] !== prev[i]) changed++; if (mask[i] || prev[i]) union++; }
+    prev = mask;
+    return { year: parseInt(ui.clock.textContent) || 0, px, pieces, small, changed: union ? +(changed / union).toFixed(4) : null };
+  };
+}
 
 const mesh = fineMesh();
 const terrain = new THREE.Mesh(mesh, terrainMat);
@@ -681,6 +836,55 @@ cloudVolumes.frustumCulled = false;
 cloudVolumes.renderOrder = 3;
 scene.add(cloudVolumes);
 const CLOUD_BASE = TOP + 5 * N / 192;
+// Rain under a raining cloud: a grey curtain of falling streaks from the cloud base to the ground,
+// leaning downwind. It always faces the camera (turning about the upright), the ground hides its
+// foot, and its edges are ragged. From straight above it is edge-on and barely shows, as real rain
+// seen from above.
+const rainMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { uTime: { value: 0 }, uWind: cloudVolumeMat.uniforms.uWind, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) } },
+  vertexShader: `
+    attribute vec4 aRain, aRain2;
+    uniform vec2 uWind;
+    varying vec2 vUV; varying float vSeed, vStrength, vDist;
+    void main() {
+      // aRain = (centre x, top, centre z, half width); aRain2 = (height, seed, strength, -)
+      vec3 toCam = cameraPosition - aRain.xyz;
+      vec3 side = normalize(vec3(toCam.z, 0.0, -toCam.x) + vec3(1e-4, 0.0, 0.0));
+      float down = -position.y;                      // 0 at the cloud base, 1 at the ground
+      vec3 p = aRain.xyz + side * position.x * 2.0 * aRain.w - vec3(0.0, down * aRain2.x, 0.0)
+             + vec3(uWind.x, 0.0, uWind.y) * down * aRain2.x * 0.25;   // falls leaning downwind
+      vUV = vec2(position.x, down); vSeed = aRain2.y; vStrength = aRain2.z;
+      vec4 mv = viewMatrix * vec4(p, 1.0);
+      vDist = length(mv.xyz);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: NOISE + `
+    uniform float uTime; uniform vec3 uSky; uniform vec2 uFog;
+    varying vec2 vUV; varying float vSeed, vStrength, vDist;
+    void main() {
+      float u = vUV.x, v = vUV.y;
+      // ragged sides, wider toward the ground, thinning out as it falls
+      float edge = abs(u) * (1.1 - 0.25 * v) + (vnoise(vec2(u * 3.0 + vSeed * 17.0, v * 2.5 + vSeed * 5.0)) - 0.5) * 0.25;
+      float body = 1.0 - smoothstep(0.15, 0.5, edge);
+      float streak = 0.6 + 0.25 * vnoise(vec2(u * 34.0 + vSeed * 31.0, v * 5.0 - uTime * 3.0)) + 0.15 * vnoise(vec2(u * 90.0, v * 12.0 - uTime * 6.0));
+      float a = body * streak * smoothstep(0.0, 0.06, v) * (1.0 - 0.25 * v) * vStrength * 0.62;
+      if (a < 0.004) discard;
+      vec3 col = vec3(0.56, 0.6, 0.68);
+      float haze = smoothstep(uFog.x, uFog.y, vDist);
+      gl_FragColor = vec4(mix(col, uSky, haze * 0.3), a);
+    }`,
+});
+const rainGeo = new THREE.PlaneGeometry(1, 1, 1, 8).translate(0, -0.5, 0);
+const rainA = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CLOUDS * 4), 4);
+const rainB = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CLOUDS * 4), 4);
+rainGeo.setAttribute('aRain', rainA);
+rainGeo.setAttribute('aRain2', rainB);
+const rainShafts = new THREE.InstancedMesh(rainGeo, rainMat, MAX_CLOUDS);
+rainShafts.count = 0;
+rainShafts.frustumCulled = false;
+rainShafts.renderOrder = 2;
+scene.add(rainShafts);
 cloudUniforms.uCloudMid.value = CLOUD_BASE + 8 * N / 192;
 
 // ---- weather to look at (natural look) ----
@@ -711,7 +915,7 @@ function readWeather(cs) {
     // towering cumulus appears right there, already grown
     if (!o && p >= 3.9 && Math.abs(r - 14 * k) < 1e-6 && weather.started) {
       const c = newCloud(false);
-      Object.assign(c, { kind: 2, R: 13 * k, H: 13 * k * 1.4, x: x - (N - 1) / 2, z: y - (N - 1) / 2, age: 12, life: 80, speed: N / 140 * 0.6 });
+      Object.assign(c, { kind: 2, R: 13 * k, H: 13 * k * 1.4, rain: 1, x: x - (N - 1) / 2, z: y - (N - 1) / 2, age: 12, life: 80, speed: N / 140 * 0.6 });
       weather.list.push(c);
     }
     if (o && Math.abs(x - o[0]) + Math.abs(y - o[1]) < 20 * k) { sx += x - o[0]; sy += y - o[1]; }
@@ -743,8 +947,11 @@ function newCloud(anywhere) {
   const w = weather.wind, side = (wrand() - 0.5) * N * 1.3;
   // upwind, just off the map, or (at the start) anywhere along the way across
   const back = anywhere ? (wrand() - 0.5) * N : -(N * 0.5 + R * K.w);
+  // which clouds rain: a cumulonimbus always, a towering cumulus now and then (more often in
+  // wet spells), now and then a stratocumulus a little
+  const rain = kind === 3 ? 1 : kind === 2 ? (wrand() < 0.2 + 0.6 * weather.wet ? 0.7 : 0) : kind === 1 ? (wrand() < 0.3 * weather.wet ? 0.35 : 0) : 0;
   return {
-    kind, R, H, seed: wrand(), age: anywhere ? 30 + wrand() * 60 : 0, life: 90 + wrand() * 120,
+    kind, R, H, rain, seed: wrand(), age: anywhere ? 30 + wrand() * 60 : 0, life: 90 + wrand() * 120,
     x: w.x * back - w.y * side, z: w.y * back + w.x * side,
     speed: N / 140 * (kind === 4 ? 1.6 : 0.8 + 0.4 * wrand()),   // cells a second; high cirrus run faster
     base: kind === 4 ? CLOUD_BASE + 45 * k : CLOUD_BASE + (kind === 1 ? -2 * k : 0),
@@ -762,24 +969,44 @@ function stepWeather(dt) {
   weather.list = L.filter((c) => c.age < c.life && (c.x * w.x + c.z * w.y) < N * 0.5 + c.R * KIND[c.kind].w);
   if (weather.list.length > MAX_CLOUDS) weather.list.length = MAX_CLOUDS;
   const m4 = new THREE.Matrix4(), blobs = [];
+  // far clouds first: they are see-through at the edges and drawn without depth, so a cloud drawn
+  // later lies over one drawn earlier; in list order a far cloud could cover a near one
+  const cam = camera.position;
+  let nRain = 0;
+  const far = (c) => (c.x - cam.x) ** 2 + (c.base + c.H * 0.5 - cam.y) ** 2 + (c.z - cam.z) ** 2;
+  weather.list.sort((a, b) => far(b) - far(a));
   weather.list.forEach((c, i) => {
     const K = KIND[c.kind], f = c.age / c.life;
     const amount = Math.min(1, f / 0.15) * Math.min(1, (1 - f) / 0.2);     // forms, then dissolves
     const edge = half - Math.max(Math.abs(c.x), Math.abs(c.z));            // grows in over the map's edge
     const grow = Math.max(0, Math.min(1, edge / (c.kind === 4 ? 0.3 * c.R : c.R)));
     const camUp = camera.position.y - (c.base + c.H);
-    const near = Math.min(1, Math.max(0, (camUp + 0.05 * N) / (0.12 * N)));   // fade when the camera comes close
+    // fade when the camera comes down near the cloud's height, or close to the cloud itself
+    const camD = Math.hypot(c.x - camera.position.x, c.base + c.H * 0.5 - camera.position.y, c.z - camera.position.z);
+    const near = Math.min(1, Math.max(0, (camUp + 0.05 * N) / (0.12 * N))) * Math.min(1, Math.max(0, (camD - 1.3 * c.R * KIND[c.kind].w) / (0.4 * c.R * KIND[c.kind].w)));   // quickly: a half-faded cloud looked like a ghost
     const R = c.R * (0.4 + 0.6 * grow), H = c.H * (0.5 + 0.5 * grow), W = R * K.w;
     cloudA.setXYZW(i, c.x, c.base, c.z, R);
     cloudB.setXYZW(i, H, c.seed, c.kind, amount * Math.min(1, grow * 3));
     cloudC.setXYZW(i, near, W, 0, 0);
     m4.makeScale(2 * W, H, 2 * W).setPosition(c.x, c.base, c.z);
     cloudVolumes.setMatrixAt(i, m4);
+    // rain from a grown cloud (not while it forms or dissolves); under a cumulonimbus only below
+    // its column, not its anvil
+    if (c.rain > 0) {
+      const strength = c.rain * Math.max(0, Math.min(1, (amount - 0.5) / 0.4)) * Math.min(1, grow * 3) * near;
+      if (strength > 0.01 && nRain < MAX_CLOUDS) {
+        rainA.setXYZW(nRain, c.x, c.base + 0.5 * k, c.z, R * (c.kind === 3 ? 0.8 : c.kind === 1 ? 0.75 : 0.7));
+        rainB.setXYZW(nRain, c.base + 0.5 * k, c.seed, strength, 0);
+        nRain++;
+      }
+    }
     // the shadow, moved to where it is read: the line to the sun crosses uCloudMid there
     const hc = c.base + H * 0.35 - cloudUniforms.uCloudMid.value;
     blobs.push([c.x - LIGHT.x / LIGHT.y * hc, c.z - LIGHT.z / LIGHT.y * hc, R * (c.kind === 3 ? 1.4 : 1), c.seed, K.sh * amount * Math.min(1, grow * 3), c.kind]);
   });
   cloudVolumes.count = weather.list.length;
+  rainShafts.count = nRain;
+  rainA.needsUpdate = rainB.needsUpdate = true;
   cloudVolumes.instanceMatrix.needsUpdate = true;
   cloudA.needsUpdate = cloudB.needsUpdate = cloudC.needsUpdate = true;
   if (weather.frame++ % 3 === 0) paintCloudShadows(blobs);
@@ -1118,67 +1345,127 @@ function baseOf(home) {
   return low;
 }
 
-// Where a village's houses go, the way many old villages sit: against the hill with the water and
-// fields in front. The cluster's centre is nudged uphill from the village point; houses are added
-// one by one next to houses already there (a little apart, unevenly), skipping water, rocky or
-// steep ground and overlaps, nearest the centre first. Each faces downhill, its ridge along the
-// contour.
-// A village keeps its houses: they are remembered between redraws, a house goes only when water
-// reaches it (or the village shrinks: newest first), and new ones are added as it grows. Only a
-// village that moves to a new site is laid out afresh.
-const houseCache = new Map(); // village id -> { x, y, up, ridge, homes, tries, made }
-function layoutVillage(id, x, y, pop, out) {
-  const k = N / 192, hs = 0.75 * k;           // a house is about 0.75 cells long (drawn larger than life)
-  let c = houseCache.get(id);
-  if (!c || c.x !== x || c.y !== y) {
-    const [gx, gz] = slopeAt(x, y);
-    const gl = Math.hypot(gx, gz);
-    const up = gl > 0.02 ? [gx / gl, gz / gl] : [Math.cos(hash(id, 7) * 6.28), Math.sin(hash(id, 7) * 6.28)];
-    c = { x, y, up, ridge: Math.atan2(up[1], up[0]) + Math.PI / 2, homes: [], tries: 0, made: 0 };
-    houseCache.set(id, c);
-  }
-  c.seen = true;
-  const n = Math.max(3, Math.min(60, Math.round(pop / 3.5)));
-  const Rmax = (1.0 + Math.sqrt(pop) * 0.38) * k;
-  const cx = x + c.up[0] * Rmax * 0.25, cy = y + c.up[1] * Rmax * 0.25;
+// Where a village's houses go. A village grows the way old villages did:
+//  - a hamlet (under about 25 people) is a few farmsteads, loosely apart;
+//  - then the houses line a main street. The street runs along the slope's contour (a level
+//    way along the hillside, so it curves with the ground), out both ways from the middle, on safe
+//    dry ground only; houses face it from both sides, the nearest to the middle first, so the
+//    village grows out along its street;
+//  - from about 60 people there is an open square in the middle with a larger hall on its uphill
+//    side, and a lane runs down from the square toward the fields and the water;
+//  - once the street is lined, a second row fills in behind it.
+// One house to a household of about five. The plan (street, lane, house spots) is worked out once
+// for a village's site; the houses taken are remembered between redraws, a house goes only when
+// water has stood on it for a while (or the village shrinks: newest first). The street and lane
+// are drawn as tracks with the roads (as far as houses stand along them).
+const houseCache = new Map(); // village id -> { x, y, plan, homes, seen }
+let villageStreets = [];      // polylines (cells) of the streets and lanes in use, drawn with the roads
+function villagePlan(id, x, y) {
+  const k = N / 192, hs = 0.6 * k;
+  const [gx, gz] = slopeAt(x, y);
+  const gl = Math.hypot(gx, gz);
+  const up = gl > 0.02 ? [gx / gl, gz / gl] : [Math.cos(hash(id, 7) * 6.28), Math.sin(hash(id, 7) * 6.28)];
+  const cx = x + up[0] * 0.6 * k, cy = y + up[1] * 0.6 * k;
   const wetAt = (px, py) => waterSeen[Math.round(py) * N + Math.round(px)] > 0.07;
-  const ok = (px, py) => {
-    if (px < 2 || py < 2 || px > N - 3 || py > N - 3) return false;
-    if (Math.hypot(px - cx, py - cy) > Rmax) return false;
-    if (wetAt(px, py) || rockyAt(px, py) > 0.03) return false;
-    return !c.homes.some((o) => Math.hypot(o.x - px, o.y - py) < hs * 1.15);
-  };
-  c.homes = c.homes.filter((h) => !wetAt(h.x, h.y));
-  while (c.homes.length > n) c.homes.pop();
-  const add = (px, py) => {
-    const j = c.made++;
-    c.homes.push({ x: px, y: py, a: c.ridge + (hash(id, j + 700) - 0.5) * 0.5, s: hs * (0.85 + hash(id, j + 800) * 0.35), id, j });
-  };
-  if (!c.homes.length) {
-    if (ok(cx, cy)) add(cx, cy);
-    else if (ok(x, y)) add(x, y);
-  }
-  let budget = c.homes.length ? (n - c.homes.length) * 30 : 0;
-  while (c.homes.length < n && budget > 0) {
-    // try a handful of spots next to existing houses; keep the one nearest the centre
-    let best = null, bs = Infinity;
-    for (let t = 0; t < 10; t++, c.tries++, budget--) {
-      const seed = c.tries;
-      const from = c.homes[Math.floor(hash(id, 1000 + seed) * c.homes.length)];
-      const a = hash(id, 2000 + seed) * 6.2832, d = hs * (1.2 + hash(id, 3000 + seed) * 0.7);
-      const px = from.x + Math.cos(a) * d, py = from.y + Math.sin(a) * d;
-      if (!ok(px, py)) continue;
-      const score = Math.hypot(px - cx, py - cy) + hash(id, 4000 + seed) * hs;
-      if (score < bs) { bs = score; best = [px, py]; }
+  const ground = (px, py) => px > 2 && py > 2 && px < N - 3 && py < N - 3 && !wetAt(px, py) && rockyAt(px, py) <= 0.03 &&
+    !(groundSafe && groundSafe[Math.round(py) * N + Math.round(px)] < 0.25);
+  // walk a way from the middle, turning to keep along (along = true) or across the contour
+  const walk = (dir, along, maxLen) => {
+    const pts = [];
+    let px = cx, py = cy, tx = dir[0], ty = dir[1], bad = 0;
+    for (let s = 0; s < maxLen / (0.5 * k); s++) {
+      const [sx, sz] = slopeAt(px, py), l = Math.hypot(sx, sz);
+      if (l > 0.02) {
+        let nx = along ? -sz / l : -sx / l, ny = along ? sx / l : -sz / l;   // along the contour, or downhill
+        if (nx * tx + ny * ty < 0) { nx = -nx; ny = -ny; }
+        tx = tx * 0.6 + nx * 0.4; ty = ty * 0.6 + ny * 0.4;                    // turn gently
+        const tl = Math.hypot(tx, ty); tx /= tl; ty /= tl;
+      }
+      px += tx * 0.5 * k; py += ty * 0.5 * k;
+      if (!ground(px, py)) { if (++bad > 1) break; } else bad = 0;
+      if (Math.hypot(sx, sz) > 0.22) break;                                   // too steep for a street
+      pts.push([px, py, tx, ty]);
     }
-    if (best) add(best[0], best[1]);
+    return pts;
+  };
+  const along = [-up[1], up[0]];
+  const a = walk(along, true, 16 * k), b = walk([-along[0], -along[1]], true, 16 * k);
+  const street = [...b.reverse(), [cx, cy, along[0], along[1]], ...a];
+  const lane = walk([-up[0], -up[1]], false, 8 * k);
+  // house spots: both sides of the street and the lane, one row and then a second behind
+  const slots = [];
+  const spot = (pts, i0, kind) => {
+    for (let i = 0; i < pts.length; i++) {
+      const [px, py, tx, ty] = pts[i], along = Math.abs(i - i0) * 0.5 * k;
+      for (const side of [-1, 1]) for (const row of [1, 2]) {
+        const off = (row === 1 ? 0.95 : 2.2) * hs;
+        const hx = px - ty * side * off, hy = py + tx * side * off;
+        const pri = along * (kind === 'lane' ? 1.3 : 1) + (row === 2 ? 3.5 * k : 0) + (kind === 'lane' ? 1.5 * k : 0) + hash(id, slots.length + 50) * 0.4 * k;
+        slots.push({ x: hx, y: hy, a: Math.atan2(ty, tx), pri, kind, along, row });
+      }
+    }
+  };
+  spot(street, b.length, 'street');
+  spot(lane, -1, 'lane');
+  // the hamlet's farmsteads: spots a little way out, round the middle
+  for (let t = 0; t < 10; t++) {
+    const ang = hash(id, 300 + t) * 6.2832, r = (1.6 + hash(id, 320 + t) * 2.2) * k;
+    slots.push({ x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r, a: Math.atan2(up[1], up[0]) + Math.PI / 2 + (hash(id, 340 + t) - 0.5) * 0.6, pri: -10 + t, kind: 'farm', along: r, row: 0 });
+  }
+  slots.sort((p, q) => p.pri - q.pri);
+  const hall = { x: cx + up[0] * 1.25 * k, y: cy + up[1] * 1.25 * k, a: Math.atan2(along[1], along[0]), kind: 'hall' };
+  return { cx, cy, up, street, streetMid: b.length, lane, slots, hall, hs };
+}
+function layoutVillage(id, x, y, pop, out) {
+  let c = houseCache.get(id);
+  if (!c || c.x !== x || c.y !== y) { c = { x, y, plan: villagePlan(id, x, y), homes: [] }; houseCache.set(id, c); }
+  c.seen = true;
+  const P = c.plan, k = N / 192, hs = P.hs;
+  const hamlet = pop < 25, square = pop >= 60;
+  const n = Math.max(2, Math.min(70, Math.round(pop / 5)));
+  const wetAt = (px, py) => waterSeen[Math.round(py) * N + Math.round(px)] > 0.07;
+  const ground = (px, py) => px > 2 && py > 2 && px < N - 3 && py < N - 3 && !wetAt(px, py) && rockyAt(px, py) <= 0.03 &&
+    !(groundSafe && groundSafe[Math.round(py) * N + Math.round(px)] < 0.25);
+  // a house goes only when water has stood on it at three redraws running (about six seconds,
+  // two years or so); a passing flood or a wavering stream edge no longer takes it
+  for (const h of c.homes) h.wet = wetAt(h.x, h.y) ? (h.wet || 0) + 1 : 0;
+  c.homes = c.homes.filter((h) => h.wet < 3);
+  while (c.homes.filter((h) => !h.hall).length > n) c.homes.splice(c.homes.findLastIndex((h) => !h.hall), 1);
+  // the square and its hall, once the village is big enough (houses in the square's way stay)
+  if (square && !c.homes.some((h) => h.hall) && ground(P.hall.x, P.hall.y)) {
+    c.homes.unshift({ x: P.hall.x, y: P.hall.y, a: P.hall.a, s: hs * 1.7, id, j: 9999, hall: true });
+  }
+  const taken = new Set(c.homes.map((h) => h.slot));
+  const free = (sl) => ground(sl.x, sl.y) && !c.homes.some((o) => Math.hypot(o.x - sl.x, o.y - sl.y) < (o.hall ? 1.6 : 1.05) * hs);
+  for (let si = 0; si < P.slots.length && c.homes.filter((h) => !h.hall).length < n; si++) {
+    const sl = P.slots[si];
+    if (taken.has(si)) continue;
+    if (hamlet ? sl.kind !== 'farm' : sl.kind === 'farm') continue;          // a hamlet's farmsteads; then the street
+    if (square && Math.hypot(sl.x - P.cx, sl.y - P.cy) < 1.1 * k) continue;  // the square stays open
+    if (!free(sl)) continue;
+    c.homes.push({ x: sl.x, y: sl.y, a: sl.a + (hash(id, si + 700) - 0.5) * 0.15, s: hs * (0.85 + hash(id, si + 800) * 0.35), id, j: si, slot: si });
+    taken.add(si);
   }
   for (const h of c.homes) out.push(h);
+  // the street and lane, as far out as houses stand along them
+  let reachS = 0, reachL = 0;
+  for (const h of c.homes) {
+    if (h.slot === undefined) continue;
+    const sl = P.slots[h.slot];
+    if (sl.kind === 'street') reachS = Math.max(reachS, sl.along);
+    if (sl.kind === 'lane') reachL = Math.max(reachL, sl.along);
+  }
+  if (reachS > 0) {
+    const steps = Math.ceil(reachS / (0.5 * k)) + 1;
+    villageStreets.push(P.street.slice(Math.max(0, P.streetMid - steps), P.streetMid + steps + 1).map(([px, py]) => [px, py]));
+  }
+  if (reachL > 0) villageStreets.push([[P.cx, P.cy], ...P.lane.slice(0, Math.ceil(reachL / (0.5 * k)) + 2).map(([px, py]) => [px, py])]);
 }
 // a village mostly has one roof style (clay tiles about 45%, shingles 35%, slate 20%), with a few others
 // mixed in; the far-away roof dots use the same colour as the house
 function roofColour(home, out) {
   const v = hash(home.id, home.j + 900);
+  if (home.hall) { home.style = 1; return out.setRGB(0.33, 0.35, 0.4); }   // the hall: a dark slate roof
   const pickStyle = (r) => (r < 0.45 ? 0 : r < 0.8 ? 2 : 1);
   const style = hash(home.id, 31) < 0.8 ? pickStyle(hash(home.id, 32)) : pickStyle(v);
   const st = hash(home.id, home.j + 950) < 0.85 ? style : (style + 1) % 3;
@@ -1225,6 +1512,7 @@ function drawVillages(list) {
   const ground = (x, y) => surfaceAt(x, y)[0];
   // houses (the natural look draws them up close; the dots below stand in for them from afar)
   const homes = [];
+  villageStreets = [];
   for (const [id, x, y, pop, ruin] of list) {
     if (ruin) {
       houseCache.delete(id);
@@ -1308,9 +1596,17 @@ function drawVillages(list) {
 // The way found (cell to cell) is smoothed (Chaikin's corner cutting, twice) and drawn on the
 // ground as a dirt track (the natural look; the forest opens along it) or as a faint line (the
 // simulation look). Where it crosses water, a plank bridge with rails spans from bank to bank.
-// Roads are worked out again only when the villages change, or every 20 seconds as the land does.
-let roadKey = '', roadAt = 0, roadPaths = [];
-function roadSearch(ax, ay, bx, by) {
+// Roads stay where they are once laid, as real roads do: a road is laid when a village first has a
+// neighbour to reach, kept while both villages live (even once a nearer village appears), and laid
+// again only when a village moves or the road has stood under water for years. A new road is
+// cheaper to build along an old one, so roads join into a network. Bridges stay too: one is added
+// where a stream has crossed the road for a few years running, and taken down only after its
+// stream has been gone for a long time. (Before, every road was searched afresh whenever any
+// village changed and every 20 seconds, and the bridges followed the water from moment to moment,
+// so roads wandered and bridges blinked.)
+const roadNet = new Map();   // 'a-b' (village ids) -> { a, b, ends, path, spans, wet }
+let roadCheckAt = 0;
+function roadSearch(ax, ay, bx, by, onRoad) {
   const k = N / 192, margin = Math.round(14 * k);
   const x0 = Math.max(1, Math.min(ax, bx) - margin), x1 = Math.min(N - 2, Math.max(ax, bx) + margin);
   const y0 = Math.max(1, Math.min(ay, by) - margin), y1 = Math.min(N - 2, Math.max(ay, by) + margin);
@@ -1352,6 +1648,7 @@ function roadSearch(ax, ay, bx, by) {
       if (shut[u]) continue;
       const grade = Math.abs(groundH[gj] - groundH[gi]) / len;   // rise over run (both in cells)
       let c = len * (1 + (grade / 0.12) ** 2);
+      if (onRoad && onRoad[gj]) c *= 0.4;                        // along a road already there
       const wv = waterSeen[gj];
       if (wv > 0.07) c += wv > 0.3 ? 40 : 8;                     // a bridge; wide water is avoided
       const ng = g[v] + c;
@@ -1382,56 +1679,111 @@ const roadCtx = roadCanvas.getContext('2d');
 const roadTex = new THREE.CanvasTexture(roadCanvas);
 roadTex.flipY = false;
 naturalTerrainMat.uniforms.tRoad.value = roadTex;
+// stretches of a road under water now: [first wet point, last wet point] index pairs
+function wetRuns(path) {
+  const wetAt = (x, y) => waterSeen[Math.min(N - 1, Math.max(0, Math.round(y))) * N + Math.min(N - 1, Math.max(0, Math.round(x)))] > 0.07;
+  const runs = [];
+  let start = -1;
+  for (let i = 0; i < path.length; i++) {
+    const w = wetAt(path[i][0], path[i][1]);
+    if (w && start < 0) start = i;
+    if (!w && start >= 0) { runs.push([start, i - 1]); start = -1; }
+  }
+  if (start >= 0) runs.push([start, path.length - 1]);
+  return runs;
+}
+function layRoad(a, b, onRoad) {
+  const path = roadSearch(a[1], a[2], b[1], b[2], onRoad);
+  if (!path) return null;
+  // bridges where it crosses water now, if the crossing is short enough for planks
+  const k = N / 192, spans = [];
+  for (const [s0, s1] of wetRuns(path)) {
+    const i0 = Math.max(0, s0 - 1), i1 = Math.min(path.length - 1, s1 + 1);
+    if (Math.hypot(path[i1][0] - path[i0][0], path[i1][1] - path[i0][1]) <= 2.5 * Math.max(1, k)) spans.push({ i0, i1, seen: 3, dry: 0 });
+  }
+  return { a: a[0], b: b[0], ends: `${a[1]},${a[2]},${b[1]},${b[2]}`, path, spans, wet: 0 };
+}
 function buildRoads(alive) {
-  const k = N / 192, c = (N - 1) / 2;
-  const key = alive.map((v) => `${v[0]}:${v[1]}:${v[2]}`).join(';');
-  if (key !== roadKey || performance.now() - roadAt > 20000) {
-    roadKey = key; roadAt = performance.now();
-    roadPaths = [];
-    const done = new Set();
-    for (const v of alive) {
-      let best = null, bd = 30 * k;
-      for (const u of alive) {
-        if (u === v) continue;
-        const d = Math.hypot(u[1] - v[1], u[2] - v[2]);
-        if (d < bd) { bd = d; best = u; }
+  const k = N / 192, c = (N - 1) / 2, now = performance.now();
+  const byId = new Map(alive.map((v) => [v[0], v]));
+  // roads to villages that are gone or in ruins go; a road whose village moved is laid again
+  for (const [key, r] of roadNet) {
+    const a = byId.get(r.a), b = byId.get(r.b);
+    if (!a || !b) roadNet.delete(key);
+    else if (`${a[1]},${a[2]},${b[1]},${b[2]}` !== r.ends) roadNet.delete(key);
+  }
+  const onRoad = new Uint8Array(N * N);
+  const mark = (r) => { for (const [x, y] of r.path) onRoad[Math.round(y) * N + Math.round(x)] = 1; };
+  for (const r of roadNet.values()) mark(r);
+  // every village keeps a road to its nearest neighbour within reach
+  for (const v of alive) {
+    let best = null, bd = 30 * k;
+    for (const u of alive) {
+      if (u === v) continue;
+      const d = Math.hypot(u[1] - v[1], u[2] - v[2]);
+      if (d < bd) { bd = d; best = u; }
+    }
+    if (!best) continue;
+    const key = v[0] < best[0] ? `${v[0]}-${best[0]}` : `${best[0]}-${v[0]}`;
+    if (roadNet.has(key)) continue;
+    const r = layRoad(v[0] < best[0] ? v : best, v[0] < best[0] ? best : v, onRoad);
+    if (r) { roadNet.set(key, r); mark(r); }
+  }
+  // about every 10 seconds (four years or so): bridges for streams that have stayed across a road,
+  // old bridges whose stream has long gone come down, and a road long under deep water is laid again
+  if (now - roadCheckAt > 10000) {
+    roadCheckAt = now;
+    for (const [key, r] of roadNet) {
+      const runs = wetRuns(r.path);
+      for (const sp of r.spans) {
+        const wetNow = runs.some(([s0, s1]) => s1 >= sp.i0 && s0 <= sp.i1);
+        sp.dry = wetNow ? 0 : sp.dry + 1;
       }
-      if (!best) continue;
-      const id = v[0] < best[0] ? `${v[0]}-${best[0]}` : `${best[0]}-${v[0]}`;
-      if (done.has(id)) continue;
-      done.add(id);
-      const path = roadSearch(v[1], v[2], best[1], best[2]);
-      if (path) roadPaths.push(path);
+      r.spans = r.spans.filter((sp) => sp.dry < 12);   // about 50 years without water under it
+      for (const [s0, s1] of runs) {
+        if (r.spans.some((sp) => s0 >= sp.i0 && s1 <= sp.i1)) continue;
+        const i0 = Math.max(0, s0 - 1), i1 = Math.min(r.path.length - 1, s1 + 1);
+        if (Math.hypot(r.path[i1][0] - r.path[i0][0], r.path[i1][1] - r.path[i0][1]) > 2.5 * Math.max(1, k)) continue;
+        const cand = r.spans.find((sp) => sp.cand && Math.abs(sp.i0 - i0) <= 2);
+        if (cand) { cand.seen++; cand.i0 = Math.min(cand.i0, i0); cand.i1 = Math.max(cand.i1, i1); if (cand.seen >= 3) cand.cand = false; }
+        else r.spans.push({ i0, i1, seen: 1, dry: 0, cand: true });
+      }
+      // a crossing that has not come back stops being a candidate
+      r.spans = r.spans.filter((sp) => !sp.cand || sp.dry < 2);
+      const deep = r.path.filter(([x, y]) => waterSeen[Math.round(y) * N + Math.round(x)] > 0.3).length;
+      r.wet = deep > r.path.length * 0.15 ? r.wet + 1 : 0;
+      if (r.wet >= 3) roadNet.delete(key);   // laid again (round the water) next time
     }
   }
-  const wetAt = (x, y) => waterSeen[Math.min(N - 1, Math.max(0, Math.round(y))) * N + Math.min(N - 1, Math.max(0, Math.round(x)))] > 0.07;
-  // the track on the ground, with gaps where bridges carry it
+  // draw: the track on the ground with gaps where bridges carry it, and the bridges
   const ctx = roadCtx, sc = ROAD_S / (N - 1), cellM = 1500 / 42 / k;
   ctx.clearRect(0, 0, ROAD_S, ROAD_S);
   ctx.strokeStyle = '#fff'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   ctx.lineWidth = Math.max(1.5, (7 / cellM) * sc);   // about 7 m wide (drawn a little wide, like the houses)
   const seg = [], bridgeList = [];
-  for (const path of roadPaths) {
-    let open = false, dry = null;
-    for (let i = 0; i < path.length; i++) {
-      const [x, y] = path[i], w = wetAt(x, y);
-      if (!w) {
-        if (!open) { ctx.beginPath(); ctx.moveTo(x * sc, y * sc); open = true; } else ctx.lineTo(x * sc, y * sc);
-        if (dry && dry.wet) {
-          // just back on dry land: a bridge from the last dry point to here
-          if (Math.hypot(x - dry.x, y - dry.y) <= 2.5 * Math.max(1, k) && bridgeList.length < 400) bridgeList.push([dry.x, dry.y, x, y]);
-        }
-        dry = { x, y, wet: false };
-        if (i > 0) {
-          const [px, py] = path[i - 1];
-          if (!wetAt(px, py)) seg.push(px - c, surfaceAt(px, py)[0] + 0.2, py - c, x - c, surfaceAt(x, y)[0] + 0.2, y - c);
-        }
-      } else {
-        if (open) { ctx.stroke(); open = false; }
-        if (dry) dry.wet = true;
+  for (const r of roadNet.values()) {
+    const spans = r.spans.filter((sp) => !sp.cand);
+    const under = (i) => spans.some((sp) => i > sp.i0 && i < sp.i1);
+    let open = false;
+    for (let i = 0; i < r.path.length; i++) {
+      const [x, y] = r.path[i];
+      if (under(i)) { if (open) { ctx.stroke(); open = false; } continue; }
+      if (!open) { ctx.beginPath(); ctx.moveTo(x * sc, y * sc); open = true; } else ctx.lineTo(x * sc, y * sc);
+      if (i > 0 && !under(i - 1)) {
+        const [px, py] = r.path[i - 1];
+        seg.push(px - c, surfaceAt(px, py)[0] + 0.2, py - c, x - c, surfaceAt(x, y)[0] + 0.2, y - c);
       }
     }
     if (open) ctx.stroke();
+    for (const sp of spans) if (bridgeList.length < 400) bridgeList.push([...r.path[sp.i0], ...r.path[sp.i1]]);
+  }
+  // the villages' own streets and lanes: narrower tracks between the houses
+  ctx.lineWidth = Math.max(1.2, (5 / cellM) * sc);
+  for (const st of villageStreets) {
+    if (st.length < 2) continue;
+    ctx.beginPath(); ctx.moveTo(st[0][0] * sc, st[0][1] * sc);
+    for (let i = 1; i < st.length; i++) ctx.lineTo(st[i][0] * sc, st[i][1] * sc);
+    ctx.stroke();
   }
   roadTex.needsUpdate = true;
   roads.geometry.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
@@ -1454,18 +1806,24 @@ function buildRoads(alive) {
 // ---- simulation worker ----
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 let groundH = new Float32Array(N * N); // latest ground heights, for tapping
+let groundSafe = null;                   // ground high enough above the water for houses (from the core)
 let groundD = new Float32Array(N * N); // latest soil depths, for where houses can stand
 let pending = null;                     // newest snapshot not yet drawn
 let springsKey = '';
 
 function useTerrain(t) {
-  groundH = t.H; groundD = t.D;
+  groundH = t.H; groundD = t.D; groundSafe = t.safe;
   setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T); setGrid(tex.works, t.works);
 }
 
 function useSnapshot(m) {
   const b = m.b;
-  setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd); setGrid(tex.trace, b.trace);
+  setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd); setGrid(tex.trace, b.trace); setGrid(tex.lake, b.lake);
+  if (RIVER_LINES && look === 'natural' && (riverTick++ % 4 === 0 || riverFirst)) {
+    const r0 = performance.now();
+    drawRivers(b.lines);
+    if (perf) { perf.river = (perf.river || 0) + performance.now() - r0; perf.rivers = (perf.rivers || 0) + 1; }
+  }
   if (m.terrain) useTerrain(m.terrain);
   drawClouds(m.clouds);
   readWeather(m.clouds);
@@ -1510,9 +1868,11 @@ worker.onmessage = (e) => {
     history.replaceState(null, '', u);
   } else if (m.type === 'terrain') useTerrain(m.terrain);
   else if (m.type === 'perf') console.log(m.text);
+  else if (m.type === 'fail') { ui.clock.textContent = T.noCore; console.error(m.text); }
   else if (m.type === 'nope') nope();
-  else if (m.type === 'progress') ui.clock.textContent = T.computing(m.year);
+  else if (m.type === 'progress') { ui.clock.textContent = T.computing(m.year); computing = true; }
   else if (m.type === 'snap') {
+    computing = false;
     if (pending) worker.postMessage({ type: 'want', b: pending.b }); // drop an undrawn picture
     pending = m;
   }
@@ -1672,7 +2032,7 @@ function applyLook(name) {
   roadMat.needsUpdate = true;
   cloudLook = L.cloud;
   cloudGroup.visible = !L.day;   // the natural look draws its clouds as a lit layer instead
-  cloudVolumes.visible = !!L.day;
+  cloudVolumes.visible = rainShafts.visible = !!L.day;
   cloudGroup.children.forEach((m) => m.material.color.setHex(L.cloud[0]));
   document.body.dataset.look = name;
   ui.look.textContent = T[L.label];
@@ -1799,7 +2159,7 @@ if (params.has('zoom')) {
 if (params.has('clean')) document.body.classList.add('clean');
 
 // ?years=30 runs 30 years before showing; ?demo=3 puts 3 springs on high ground.
-worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0), perf: params.has('perf'), core: params.get('core') });
+worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0), perf: params.has('perf'), noSimd: params.has('nosimd') });   // ?nosimd: the build for browsers without SIMD
 if (params.has('demo')) {
   worker.postMessage({ type: 'demo', count: +params.get('demo') || 3 });
   ui.hint.classList.add('gone');
@@ -1808,7 +2168,7 @@ if (params.has('demo')) {
 // ?perf logs frames per second and simulated years per minute to the console.
 const perf = params.has('perf') ? { t: performance.now(), frames: 0, year: 0 } : null;
 let frame = 0;
-let lastNow = 0;
+let lastNow = 0, computing = false;
 renderer.setAnimationLoop((now) => {
   const t0 = performance.now();
   if (look === 'natural') stepWeather(Math.min(0.1, lastNow ? (now - lastNow) / 1000 : 0));
@@ -1817,6 +2177,7 @@ renderer.setAnimationLoop((now) => {
   const t1 = performance.now();
   waterMat.uniforms.uTime.value = now / 1000;
   naturalWaterMat.uniforms.uTime.value = now / 1000;
+  rainMat.uniforms.uTime.value = now / 1000;
   lightMat.uniforms.uTime.value = now / 1000;
   const pulse = 1 + 0.35 * Math.sin(now / 300);
   if (pickRing.visible) pickRing.material.opacity = 0.55 + 0.35 * Math.sin(now / 250);
@@ -1835,7 +2196,9 @@ renderer.setAnimationLoop((now) => {
   }
   naturalTerrainMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
   naturalWaterMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
-  renderer.render(scene, camera);
+  // while the worker runs ahead (?years) the picture does not change: draw it a few times a
+  // second only, so the screen does not take time from the computation
+  if (!computing || frame % 15 === 0) renderer.render(scene, camera);
   frame++;
   if (perf) {
     perf.frames++;
@@ -1843,8 +2206,8 @@ renderer.setAnimationLoop((now) => {
     perf.drawMs = (perf.drawMs || 0) + (performance.now() - t1);
     if (now - perf.t > 3000) {
       const y = parseInt(ui.clock.textContent) || 0;
-      console.log(`perf fps ${(perf.frames * 1000 / (now - perf.t)).toFixed(1)} years/min ${((y - perf.year) * 60000 / (now - perf.t)).toFixed(1)} N ${N} snap ${(perf.snapMs / perf.frames).toFixed(1)}ms draw ${(perf.drawMs / perf.frames).toFixed(1)}ms`);
-      perf.t = now; perf.frames = 0; perf.year = y; perf.snapMs = 0; perf.drawMs = 0;
+      console.log(`perf fps ${(perf.frames * 1000 / (now - perf.t)).toFixed(1)} years/min ${((y - perf.year) * 60000 / (now - perf.t)).toFixed(1)} N ${N} snap ${(perf.snapMs / perf.frames).toFixed(1)}ms draw ${(perf.drawMs / perf.frames).toFixed(1)}ms rivers ${((perf.river || 0) / Math.max(1, perf.rivers || 0)).toFixed(1)}ms x${perf.rivers || 0}`);
+      perf.t = now; perf.frames = 0; perf.year = y; perf.snapMs = 0; perf.drawMs = 0; perf.river = 0; perf.rivers = 0;
     }
   }
 });
