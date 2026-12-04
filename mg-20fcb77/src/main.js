@@ -54,18 +54,17 @@ function fineMesh() {
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   return g;
 }
-function gridTexture(size = N, two = false) {
-  const t = new THREE.DataTexture(new Float32Array(size * size * (two ? 2 : 1)), size, size, two ? THREE.RGFormat : THREE.RedFormat, THREE.FloatType);
+function gridTexture() {
+  const t = new THREE.DataTexture(new Float32Array(N * N), N, N, THREE.RedFormat, THREE.FloatType);
   t.minFilter = t.magFilter = THREE.NearestFilter;
   t.needsUpdate = true;
   return t;
 }
-const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture(),
-  line: gridTexture(2 * N, true) }; // running water on a grid twice as fine: signed distance, half width (see worker.js)
+const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture() };
 function setGrid(t, data) { t.image.data.set(data); t.needsUpdate = true; }
 const gridUniforms = {
   tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works }, tTrace: { value: tex.trace },
-  tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd }, tLine: { value: tex.line },
+  tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd },
   uN: { value: N }, uC: { value: C }, uTop: { value: TOP }, uDetail: { value: 0.35 * N / 192 },
 };
 const NOISE = `
@@ -74,42 +73,14 @@ const NOISE = `
     vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
   }`;
-// How much water to draw at a grid position: standing water and floods (tVis, on the model grid)
-// or a river line (tLine, on a grid twice as fine: texel t sits at grid position t / 2). Used by
-// the vertex shaders and, for a crisp edge whatever the mesh, by the fragment shaders.
-const WATER_AT = `
-  float fetchW(sampler2D t, ivec2 p, int n) { return texelFetch(t, clamp(p, ivec2(0), ivec2(n - 1)), 0).r; }
-  float linW(sampler2D t, vec2 h, int n) {
-    vec2 b = floor(h), f = h - b; ivec2 i = ivec2(b);
-    return mix(mix(fetchW(t, i, n), fetchW(t, i + ivec2(1, 0), n), f.x), mix(fetchW(t, i + ivec2(0, 1), n), fetchW(t, i + ivec2(1, 1), n), f.x), f.y);
-  }
-  // signed distance, half width and plain distance at a fine grid point
-  vec3 fetchRG(ivec2 p, int n) { vec2 v = texelFetch(tLine, clamp(p, ivec2(0), ivec2(n - 1)), 0).rg; return vec3(v, abs(v.x)); }
-  // a river line: from the signed distance to the line and the half width there, a value that is
-  // 0.07 (the drawn edge) at the half width; the signed distance blends exactly between grid points.
-  // Between two streams the grid points on either side carry opposite signs, which blend to zero;
-  // the blended plain distance (at most ~0.36 cell too large near a line) rules that out.
-  vec3 lineSWD(vec2 g) {   // blended signed distance, half width, plain distance
-    int n = int(uN) * 2;
-    vec2 h = g * 2.0, b = floor(h), f = h - b; ivec2 i = ivec2(b);
-    return mix(mix(fetchRG(i, n), fetchRG(i + ivec2(1, 0), n), f.x), mix(fetchRG(i + ivec2(0, 1), n), fetchRG(i + ivec2(1, 1), n), f.x), f.y);
-  }
-  float lineAt(vec2 g) {
-    vec3 sw = lineSWD(g);
-    float d = max(abs(sw.x), sw.z - 0.36);
-    return 0.07 + (sw.y - d) * 0.3;
-  }
-  float waterAt(vec2 g) { return max(linW(tVis, g, int(uN)), lineAt(g)); }
-`;
 const GRID = NOISE + `
-  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tTrace, tDep, tVis, tSpd, tLine;
+  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tTrace, tDep, tVis, tSpd;
   uniform float uN, uC, uTop, uDetail;
   float fetchG(sampler2D t, ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(int(uN) - 1)), 0).r; }
   float lin(sampler2D t, vec2 g) {
     vec2 b = floor(g), f = g - b; ivec2 i = ivec2(b);
     return mix(mix(fetchG(t, i), fetchG(t, i + ivec2(1, 0)), f.x), mix(fetchG(t, i + ivec2(0, 1)), fetchG(t, i + ivec2(1, 1)), f.x), f.y);
   }
-  ` + WATER_AT + `
   vec4 crW(float t) { float t2 = t * t, t3 = t2 * t;
     return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2); }
   vec4 crD(float t) { float t2 = t * t;
@@ -135,7 +106,7 @@ const GRID = NOISE + `
     float slope = length(c.yz);
     float rocky = max(smoothstep(0.4, 1.1, slope), smoothstep(0.55, 0.9, c.x / uTop));
     rocky = max(rocky, 1.0 - smoothstep(0.012, 0.04, soil));
-    float amp = uDetail * rocky * (1.0 - smoothstep(0.0, 0.08, waterAt(g)));
+    float amp = uDetail * rocky * (1.0 - smoothstep(0.0, 0.08, lin(tVis, g)));
     float e = 0.15;
     float n0 = crag(g), nx = crag(g + vec2(e, 0.0)), nz = crag(g + vec2(0.0, e));
     return vec4(c.x + amp * n0, c.y + amp * (nx - n0) / e, c.z + amp * (nz - n0) / e, rocky);
@@ -153,7 +124,7 @@ const TERRAIN_VS = GRID + `
     vTrace = lin(tTrace, g);
     vWorks = lin(tWorks, g);
     vField = lin(tField, g);
-    vWet = waterAt(g);
+    vWet = lin(tVis, g);
     float soil, fert;
     vec4 h = groundAt(g, soil, fert);
     vec3 p = vec3(position.x, h.x, position.z);
@@ -165,24 +136,17 @@ const TERRAIN_VS = GRID + `
   }`;
 const WATER_VS = GRID + `
   varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
-  // The water surface is a level, joined in straight lines between cells, so a pond is flat and
-  // a river only tilts along its course. The curved ground then rises through it at the banks,
-  // which is where the shore appears. Under a drawn river line the surface is kept just above the
-  // curved ground: a stream is narrower than a cell, and where the straight-line level dipped
-  // under the curve the ground hid the water in patches, so the stream looked like a row of beads.
-  float surface(vec2 g) {
-    float l = lin(tH, g) + lin(tDep, g);
-    if (lineAt(g) > 0.05) l = max(l, groundCurve(g).x + 0.03 * uN / 192.0);
-    return l;
-  }
   void main() {
     vec2 g = position.xz + uC;
+    // The water surface is a level, joined in straight lines between cells, so a pond is flat and
+    // a river only tilts along its course. The curved ground then rises through it at the banks,
+    // which is where the shore appears.
     float e = 0.5;
-    float l0 = surface(g);
-    float lx = surface(g + vec2(e, 0.0));
-    float lz = surface(g + vec2(0.0, e));
+    float l0 = lin(tH, g) + lin(tDep, g);
+    float lx = lin(tH, g + vec2(e, 0.0)) + lin(tDep, g + vec2(e, 0.0));
+    float lz = lin(tH, g + vec2(0.0, e)) + lin(tDep, g + vec2(0.0, e));
     vec3 p = vec3(position.x, l0, position.z);
-    vW = waterAt(g); vS = lin(tSpd, g); vPos = p;
+    vW = lin(tVis, g); vS = lin(tSpd, g); vPos = p;
     vN = normalize(vec3(-(lx - l0) / e, 1.0, -(lz - l0) / e));
     vec4 wp = modelMatrix * vec4(p, 1.0);
     vView = normalize(cameraPosition - wp.xyz);
@@ -192,124 +156,8 @@ const WATER_VS = GRID + `
   }`;
 
 const LIGHT = new THREE.Vector3(-0.55, 0.7, -0.45).normalize();
-// ---- volumetric clouds: data shared with the land and water shaders (for cloud shadows) ----
-// The clouds fill a layer of air from just above the highest peaks (cloud base about 1,500 m) to
-// about 2 km higher. Where the model has a rain system, a coverage map (tCover) says how much of
-// the sky is cloud there (r), how high the clouds may tower (g: cumulus about a kilometre thick,
-// a great storm the whole layer) and how dark and dense they are (b). The shapes come from a
-// tileable 3D Perlin-Worley noise (tShape), as in the cloud renderers of recent games (Schneider
-// 2015, "The real-time volumetric cloudscapes of Horizon Zero Dawn"): only where the noise rises
-// above the coverage does cloud form, so partial cover gives scattered cumulus with round,
-// billowing tops and flat bases, and full cover a solid deck or tower.
-const CK = N / 192;
-const CLOUD_BASE = TOP + 3 * CK, CLOUD_TOP = CLOUD_BASE + 60 * CK;
-const COVER_N = 128, COVER_M = N * 0.25;
-const coverTex = new THREE.DataTexture(new Float32Array(COVER_N * COVER_N * 4), COVER_N, COVER_N, THREE.RGBAFormat, THREE.FloatType);
-coverTex.magFilter = coverTex.minFilter = THREE.LinearFilter;
-coverTex.needsUpdate = true;
-function makeShapeNoise(S) {
-  // r: Perlin-Worley (billowy), g, b, a: Worley at 4, 8 and 16 cells per side (for erosion)
-  const data = new Uint8Array(S * S * S * 4);
-  const lattice = (per, salt) => {   // a random unit gradient and a feature point per lattice cell
-    const gr = new Float32Array(per * per * per * 3), ft = new Float32Array(per * per * per * 3);
-    for (let i = 0; i < per * per * per; i++) {
-      const u = hash(i * 3 + salt, 11) * 2 - 1, th = hash(i * 3 + salt, 23) * 6.2832, sq = Math.sqrt(1 - u * u);
-      gr[i * 3] = sq * Math.cos(th); gr[i * 3 + 1] = sq * Math.sin(th); gr[i * 3 + 2] = u;
-      ft[i * 3] = hash(i + salt, 31); ft[i * 3 + 1] = hash(i + salt, 37); ft[i * 3 + 2] = hash(i + salt, 41);
-    }
-    return { per, gr, ft };
-  };
-  const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
-  const perlin = (L, x, y, z) => {
-    const per = L.per; x *= per; y *= per; z *= per;
-    const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z), fx = x - ix, fy = y - iy, fz = z - iz;
-    let v = 0;
-    for (let c = 0; c < 8; c++) {
-      const dx = c & 1, dy = (c >> 1) & 1, dz = c >> 2;
-      const gi = ((((iz + dz) % per) * per + ((iy + dy) % per)) * per + ((ix + dx) % per)) * 3;
-      const dot = L.gr[gi] * (fx - dx) + L.gr[gi + 1] * (fy - dy) + L.gr[gi + 2] * (fz - dz);
-      v += dot * (dx ? fade(fx) : 1 - fade(fx)) * (dy ? fade(fy) : 1 - fade(fy)) * (dz ? fade(fz) : 1 - fade(fz));
-    }
-    return v;
-  };
-  const worley = (L, x, y, z) => {
-    const per = L.per; x *= per; y *= per; z *= per;
-    const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
-    let best = 9;
-    for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const cx = ix + dx, cy = iy + dy, cz = iz + dz;
-      const fi = (((((cz % per) + per) % per) * per + (((cy % per) + per) % per)) * per + (((cx % per) + per) % per)) * 3;
-      const ex = cx + L.ft[fi] - x, ey = cy + L.ft[fi + 1] - y, ez = cz + L.ft[fi + 2] - z;
-      const d = ex * ex + ey * ey + ez * ez;
-      if (d < best) best = d;
-    }
-    return 1 - Math.min(1, Math.sqrt(best));
-  };
-  const P = [lattice(4, 1), lattice(8, 2), lattice(16, 3)];
-  const Wl = [lattice(4, 4), lattice(8, 5), lattice(16, 6)];
-  for (let z = 0; z < S; z++) for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-    const u = x / S, v = y / S, w = z / S;
-    const pf = Math.min(1, Math.max(0, 0.5 + 0.9 * (perlin(P[0], u, v, w) + 0.5 * perlin(P[1], u, v, w) + 0.25 * perlin(P[2], u, v, w))));
-    const w1 = worley(Wl[0], u, v, w), w2 = worley(Wl[1], u, v, w), w3 = worley(Wl[2], u, v, w);
-    const wf = w1 * 0.625 + w2 * 0.25 + w3 * 0.125;
-    const pw = Math.min(1, Math.max(0, (pf - (wf - 1)) / (1 - (wf - 1))));   // Perlin carved by Worley
-    const i = ((z * S + y) * S + x) * 4;
-    data[i] = pw * 255; data[i + 1] = w1 * 255; data[i + 2] = w2 * 255; data[i + 3] = w3 * 255;
-  }
-  const t = new THREE.Data3DTexture(data, S, S, S);
-  t.format = THREE.RGBAFormat;
-  t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping;
-  t.magFilter = t.minFilter = THREE.LinearFilter;
-  t.needsUpdate = true;
-  return t;
-}
-const shapeTex = makeShapeNoise(64);
 // the sun's direction moves a shadow this far sideways for each unit of height
 const SUN_SHIFT = new THREE.Vector2(-LIGHT.x / LIGHT.y, -LIGHT.z / LIGHT.y);
-const cloudUniforms = {
-  tShape: { value: shapeTex }, tCover: { value: coverTex }, uWind: { value: new THREE.Vector3() },
-  uBase: { value: CLOUD_BASE }, uTopY: { value: CLOUD_TOP }, uCoverO: { value: -C - COVER_M }, uCoverS: { value: N - 1 + 2 * COVER_M },
-  uShapeScale: { value: 1 / (48 * CK) }, uSunShift: { value: SUN_SHIFT },
-};
-const CLOUD_FN = `
-  uniform highp sampler3D tShape; uniform sampler2D tCover; uniform vec3 uWind; uniform vec2 uSunShift;
-  uniform float uBase, uTopY, uCoverO, uCoverS, uShapeScale;
-  float remapC(float v, float a, float b, float c, float d) { return c + (v - a) * (d - c) / (b - a); }
-  vec3 coverAt(vec2 xz) { return texture(tCover, (xz - uCoverO) / uCoverS).rgb; }
-  // cloud density at a point; cv is the coverage there
-  float cloudDensity(vec3 p, vec3 cv, bool detail) {
-    float h = (p.y - uBase) / (uTopY - uBase);
-    float top = max(cv.g, 0.05);
-    // a cumulus is widest low down and rounds off toward its top; the base is flat
-    float grad = smoothstep(0.0, 0.05, h) * (1.0 - smoothstep(top * 0.45, top, h));
-    if (grad <= 0.0 || cv.r < 0.01) return 0.0;
-    // the coverage itself is broken up by large, slow noise, so even a solid storm has a ragged,
-    // lumpy outline instead of the round edge of its coverage disc
-    float lo = texture(tShape, vec3(p.x, 0.0, p.z) * uShapeScale * 0.23 + uWind * 0.4).r;
-    float cr = clamp(cv.r * (0.45 + 0.9 * lo), 0.0, 1.0);
-    // and it thins with height, so only the strongest billows reach the top: lumpy, cauliflower
-    // tops even where the cover is solid lower down
-    cr *= mix(1.0, 0.5, smoothstep(0.15, 1.0, h / top));
-    vec4 n = texture(tShape, p * uShapeScale + uWind);
-    float fbm = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
-    float base = remapC(n.r, fbm - 1.0, 1.0, 0.0, 1.0);
-    float d = remapC(base * grad, 1.0 - cr, 1.0, 0.0, 1.0);
-    if (d <= 0.0) return 0.0;
-    if (detail) {     // fine wisps eaten out of the edges
-      vec4 m = texture(tShape, p * uShapeScale * 3.3 + uWind * 1.6);
-      float df = m.g * 0.625 + m.b * 0.25 + m.a * 0.125;
-      d = remapC(d, df * 0.32, 1.0, 0.0, 1.0);
-    }
-    return clamp(d, 0.0, 1.0) * cr;
-  }
-  // how much a cloud shades the ground at xz: the density a little above the cloud base, where
-  // the sun's ray through this point meets it
-  float cloudShade(vec2 xz) {
-    float y = uBase + 0.12 * (uTopY - uBase);
-    vec2 q = xz + uSunShift * (y - ${(TOP * 0.35).toFixed(2)});
-    return clamp(cloudDensity(vec3(q.x, y, q.y), coverAt(q), false) * 4.0, 0.0, 0.75);
-  }
-`;
 
 const terrainMat = new THREE.ShaderMaterial({
   uniforms: { ...gridUniforms, uMaxH: { value: TOP }, uContour: { value: 2.5 * N / 192 }, uLight: { value: LIGHT } },
@@ -347,13 +195,10 @@ const waterMat = new THREE.ShaderMaterial({
   uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 } },
   vertexShader: WATER_VS,
   fragmentShader: `
-    uniform vec3 uLight; uniform float uTime, uN, uC;
-    uniform sampler2D tVis, tLine;
-    ` + WATER_AT + `
-    varying float vS; varying vec3 vN, vView, vPos;
+    uniform vec3 uLight; uniform float uTime;
+    varying float vW, vS; varying vec3 vN, vView, vPos;
     void main() {
-      float vW = waterAt(vPos.xz + uC);
-      if (vW < 0.07) discard;  // the edge follows the smoothly interpolated value, not the triangles  // the edge follows the smoothly interpolated value, not the triangles
+      if (vW < 0.07) discard;  // the edge follows the smoothly interpolated value, not the triangles
       vec3 n = normalize(vN);
       float depth = smoothstep(0.03, 1.2, vW);
       float fast = clamp(vS / 9.0, 0.0, 1.0);
@@ -376,16 +221,15 @@ const SKY = new THREE.Color(0xdce9ef);
 const naturalTerrainMat = new THREE.ShaderMaterial({
   uniforms: {
     ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
-    uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N }, ...cloudUniforms,
-    uTreeC: { value: new THREE.Vector2() }, uTreeR: { value: 0 }, tObjShadow: { value: null }, tRoad: { value: null },
+    uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N },
+    tObjShadow: { value: null }, tRoad: { value: null },
   },
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
-    uniform float uMaxH, uSnow, uScale, uN, uC, uTreeR; uniform vec2 uTreeC; uniform sampler2D tVis, tLine, tObjShadow, tRoad;
-    ` + WATER_AT + CLOUD_FN + ` uniform vec3 uLight, uSky; uniform vec2 uFog;
+    uniform float uMaxH, uSnow, uScale, uN, uC; uniform vec3 uLight, uSky; uniform vec2 uFog;
+    uniform sampler2D tObjShadow, tRoad;
     varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
-      float wetF = waterAt(vXZ + uC); // drawn water at this pixel
       vec3 n = normalize(vN);
       float t = clamp(vH / uMaxH, 0.0, 1.0);
       float slope = 1.0 - n.y;                       // 0 flat, ~0.3 at 45 degrees
@@ -399,7 +243,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       vec2 cq = vXZ * uScale * 1.1;
       float c0 = vnoise(cq), cx = vnoise(cq + vec2(0.35, 0.0)), cz = vnoise(cq + vec2(0.0, 0.35));
       float canopy = smoothstep(0.45, 0.85, vTree);
-      n = normalize(n + vec3(c0 - cx, 0.0, c0 - cz) * 0.12 * canopy * near);
+      n = normalize(n + vec3(c0 - cx, 0.0, c0 - cz) * 0.1 * canopy * near);
       vec2 q = vXZ * uScale;
       float nz = vnoise(q * 0.12) * 0.6 + vnoise(q * 0.5) * 0.4;
       vec3 meadow = vec3(0.70, 0.80, 0.50), lush = vec3(0.50, 0.72, 0.36);
@@ -414,20 +258,17 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       // a crisp, ragged forest edge: a narrow cut-off shifted by fine noise, anti-aliased to a pixel
       float edgeN = vnoise(q * 1.7) * 0.6 + vnoise(q * 4.3) * 0.4;
       // no forest under water that is drawn (a flood, a new lake): the trees stop at the shore
-      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.055, 0.075, wetF) * 1.5;
+      float fv = vTree + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.03, 0.08, vWet) * 1.5;
       float fw = max(fwidth(fv), 0.01);
       float inWoods = smoothstep(0.5 - fw, 0.5 + fw, fv);
-      // the canopy from above: clumps of crowns with darker gaps, in a few tones of green. (Round
-      // crowns each lit on the sun side, packed close, looked like blisters up close.) Where the
-      // 3D trees stand (near the camera) the ground under them is the shaded forest floor.
+      // the canopy up close: clumps of crowns with darker gaps, in a few tones of green. (Round
+      // crowns each lit on the sun side, packed close, looked like blisters up close.)
       float canopyShade = 1.0;
       if (inWoods > 0.0) {
         vec2 tq = vXZ * uScale * 1.6;
         float cl = vnoise(tq) * 0.55 + vnoise(tq * 2.3 + 4.1) * 0.3 + vnoise(tq * 5.1 + 1.7) * 0.15;
         canopyShade = mix(1.0, 0.74 + 0.36 * smoothstep(0.25, 0.75, cl), near);
         woods *= mix(vec3(1.0), vec3(0.9, 1.05, 0.94), smoothstep(0.45, 0.8, vnoise(tq * 0.37 + 9.0)) * near);
-        float under = uTreeR > 0.0 ? clamp(1.25 - length(vXZ - uTreeC) / uTreeR, 0.0, 1.0) : 0.0;
-        canopyShade = mix(canopyShade, 0.52, under);
       }
       col = mix(col, woods * canopyShade, inWoods);
       // farmland around villages: a patchwork of plots, each with its own crop and furrow direction
@@ -451,31 +292,26 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       float sn = smoothstep(uSnow, uSnow + 0.05, t + (nz - 0.5) * 0.08) * (1.0 - smoothstep(0.42, 0.62, slope));
       col = mix(col, snow, sn);
       // an old river course the water has left: a darker, damp-meadow strip
-      float old = smoothstep(0.12, 0.6, vTrace) * (1.0 - smoothstep(0.02, 0.12, wetF));
+      float old = smoothstep(0.12, 0.6, vTrace) * (1.0 - smoothstep(0.02, 0.12, vWet));
       col = mix(col, col * vec3(0.80, 0.90, 0.82), old * 0.7);
       // works built by villages: an earth levee (1) is a pale grassy bank, a weir (2) grey stone
       float lev = smoothstep(0.3, 0.8, vWorks) * (1.0 - smoothstep(1.2, 1.6, vWorks));
       float dam = smoothstep(1.3, 1.8, vWorks);
       col = mix(col, vec3(0.70, 0.72, 0.50), lev * 0.75);
       col = mix(col, vec3(0.62, 0.61, 0.58), dam * 0.9);
-      // ground along the water is damp: darker and a little greener, so the shore blends in
-      col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.05, 0.15, wetF));
-      // a dirt track: worn earth, paler wheel ruts, grass at the edges
-      vec2 ruv = (vXZ + uC) / (uN - 1.0);
-      float road = texture2D(tRoad, ruv).a;
+      // a dirt track (see buildRoads): worn earth with a little grain
+      float road = texture2D(tRoad, (vXZ + uC) / (uN - 1.0)).a;
       if (road > 0.01) {
         vec3 dirt = vec3(0.66, 0.58, 0.45) * (0.88 + 0.22 * vnoise(vXZ * uScale * 30.0));
         col = mix(col, dirt, smoothstep(0.05, 0.6, road) * 0.9);
       }
-      // right at the water's edge: wet earth and gravel
-      float bank = smoothstep(0.03, 0.062, wetF) * (1.0 - smoothstep(0.066, 0.075, wetF));
-      col = mix(col, vec3(0.42, 0.40, 0.33) * (0.85 + 0.3 * vnoise(vXZ * uScale * 9.0)), bank * 0.75);
+      // ground along the water is damp: darker and a little greener, so the shore blends in
+      col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.02, 0.2, vWet));
       float d = max(dot(n, uLight), 0.0);
       vec3 lit = col * (0.46 + 0.72 * d) + vec3(0.03, 0.05, 0.08) * n.y;
       lit *= 0.95 + nz * 0.1;
       lit *= 1.0 - 0.22 * clamp(vCav, 0.0, 1.0) + 0.08 * clamp(-vCav, 0.0, 1.0);
-      lit *= 1.0 - 0.45 * cloudShade(vXZ);  // under a cloud
-      lit *= 1.0 - 0.6 * texture2D(tObjShadow, (vXZ + uC) / (uN - 1.0)).a;  // houses and trees
+      lit *= 1.0 - 0.6 * texture2D(tObjShadow, (vXZ + uC) / (uN - 1.0)).a;  // shadows of houses
       float haze = smoothstep(uFog.x, uFog.y, vDist);
       gl_FragColor = vec4(mix(lit, uSky, haze * 0.35), 1.0);
     }`,
@@ -485,21 +321,17 @@ const naturalWaterMat = new THREE.ShaderMaterial({
   depthWrite: false,
   // water lying almost on the ground wins the depth test instead of flickering with it
   polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
-  uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, ...cloudUniforms },
+  uniforms: { ...gridUniforms, uLight: { value: LIGHT }, uTime: { value: 0 }, uSky: { value: SKY }, uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) } },
   vertexShader: WATER_VS,
   fragmentShader: NOISE + `
-    uniform vec3 uLight, uSky; uniform float uTime, uN, uC; uniform vec2 uFog;
-    uniform sampler2D tVis, tLine;
-    ` + WATER_AT + CLOUD_FN + `
-    varying float vS, vDist; varying vec3 vN, vView, vPos;
+    uniform vec3 uLight, uSky; uniform float uTime, uN; uniform vec2 uFog;
+    varying float vW, vS, vDist; varying vec3 vN, vView, vPos;
     // a ripple height: two layers of smooth noise drifting different ways, so there is no
     // repeating pattern (sines along x and z made a grid of bright dots on open water)
     float ripple(vec2 p, float t) {
       return vnoise(p + vec2(t * 0.31, t * 0.17)) + 0.55 * vnoise(p * 2.3 + vec2(-t * 0.23, t * 0.41) + 5.1);
     }
     void main() {
-      // the water value for this pixel, not the mesh corners: a crisp edge even for a thin stream
-      float vW = waterAt(vPos.xz + uC);
       if (vW < 0.04) discard;
       vec3 n = normalize(vN);
       // small moving ripples in the shading only, about the same size in metres on any grid,
@@ -514,29 +346,9 @@ const naturalWaterMat = new THREE.ShaderMaterial({
       float fast = clamp(vS / 9.0, 0.0, 1.0);
       vec3 col = mix(vec3(0.33, 0.58, 0.66), vec3(0.17, 0.38, 0.54), depth);
       col = mix(col, vec3(0.70, 0.80, 0.80), fast * 0.18);
-      // A river line (not a lake): deeper green-blue down the middle, shallow and clear toward the
-      // banks, and ripples drawn out along the flow, moving downstream. The line's signed distance
-      // grows to the left of the way it was traced, which is downstream, so its gradient gives the
-      // flow direction exactly.
-      vec2 gw = vPos.xz + uC;
-      vec3 sw = lineSWD(gw);
-      if (sw.y > 0.01 && linW(tVis, gw, int(uN)) < vW - 0.005) {
-        float rel = clamp(abs(sw.x) / sw.y, 0.0, 1.0);          // 0 mid-stream, 1 at the bank
-        float e = 0.2;
-        vec2 gr = vec2(lineSWD(gw + vec2(e, 0.0)).x - sw.x, lineSWD(gw + vec2(0.0, e)).x - sw.x);
-        vec2 down = normalize(vec2(gr.y, -gr.x) + 1e-6);
-        float along = dot(gw, down) * 192.0 / uN, across = sw.x * 192.0 / uN;
-        float run = uTime * (0.5 + 0.9 * fast);
-        float rip = vnoise(vec2(along * 1.6 - run, across * 7.0)) * 0.6 + vnoise(vec2(along * 3.7 - run * 1.6, across * 13.0)) * 0.4;
-        vec3 deep = vec3(0.1, 0.29, 0.37), shallow = vec3(0.33, 0.53, 0.52);
-        vec3 rc = mix(deep, shallow, smoothstep(0.15, 1.0, rel));
-        rc += (smoothstep(0.55, 0.85, rip) * 0.12 - 0.03) * (1.0 - rel * 0.7);
-        col = mix(col, rc, 0.85);
-      }
       float spec = pow(max(dot(reflect(-uLight, n), vView), 0.0), 80.0);
       float fres = pow(1.0 - max(dot(n, vView), 0.0), 4.0);
       col = mix(col, uSky * 0.95, fres * 0.5) + spec * 0.35;
-      col *= 1.0 - 0.4 * cloudShade(vPos.xz);  // under a cloud
       float haze = smoothstep(uFog.x, uFog.y, vDist);
       // a crisp edge (about a pixel wide whatever the distance) with a thin light rim where it
       // meets the land; shallow water still lets the ground show through
@@ -555,112 +367,6 @@ terrain.frustumCulled = water.frustumCulled = false; // heights come from the GP
 water.renderOrder = 1;
 scene.add(terrain, water);
 
-// ---- the forest canopy ----
-// Forest is drawn as one lumpy canopy laid over the ground, the way woods look from the air:
-// a second copy of the land mesh raised by the canopy height (about 25 m, 1.4 times life size,
-// like the houses) where the model has forest, with the same ragged edge as the forest colour on
-// the ground. Big clumps of crowns are in the shape itself; smaller crowns and the gaps between
-// them are in the shading (bumps in the light, darker hollows). Higher up and on steep ground the
-// wood is darker conifer, lower down lighter broadleaf, in uneven patches. Trees drawn one by one
-// were either too many to draw or looked like a toy forest; round crowns painted on the ground
-// looked like blisters up close.
-const CANOPY_H = 25 * (N / 192) / (1500 / 42);   // 25 m in cells
-const CANOPY_FN = `
-  uniform float uCanopy, uScale; uniform sampler2D tRoad;
-  // how much of a full canopy stands here (0 open ground, 1 closed wood): the forest cover with the
-  // same noisy edge as the ground colour, none on drawn water
-  float canopyAt(vec2 g, vec2 xz) {
-    vec2 q = xz * uScale;
-    float nz = vnoise(q * 0.12) * 0.6 + vnoise(q * 0.5) * 0.4;
-    float edgeN = vnoise(q * 1.7) * 0.6 + vnoise(q * 4.3) * 0.4;
-    // the wood opens over drawn water, along streams (a bank a few metres wide) and along roads
-    float road = texture2D(tRoad, g / (uN - 1.0)).a;
-    float fv = lin(tTree, g) + (nz - 0.5) * 0.3 + (edgeN - 0.5) * 0.35 - smoothstep(0.03, 0.08, waterAt(g)) * 1.5
-      - smoothstep(-0.07, 0.02, lineAt(g)) * 1.5 - smoothstep(0.02, 0.3, road) * 1.5;
-    return smoothstep(0.44, 0.6, fv);
-  }
-  // big clumps of crowns, in the shape
-  float clumps(vec2 xz) {
-    vec2 q = xz * uScale;
-    return 0.7 + 0.6 * (vnoise(q * 1.1) * 0.55 + vnoise(q * 2.3 + 3.1) * 0.45);   // clumps of 15-30 m: what the mesh can show
-  }
-  float canopyTop(vec2 g, vec2 xz) { return uCanopy * canopyAt(g, xz) * clumps(xz); }
-`;
-const canopyMat = new THREE.ShaderMaterial({
-  uniforms: { ...gridUniforms, ...cloudUniforms, uCanopy: { value: CANOPY_H }, uScale: { value: 192 / N },
-    uLight: { value: LIGHT }, uSky: { value: SKY }, uFog: naturalTerrainMat.uniforms.uFog, uMaxH: { value: TOP },
-    tObjShadow: naturalTerrainMat.uniforms.tObjShadow, tRoad: naturalTerrainMat.uniforms.tRoad },
-  vertexShader: GRID + CANOPY_FN + `
-    varying float vThick, vAlt, vDist; varying vec2 vXZ; varying vec3 vN;
-    void main() {
-      vec2 g = position.xz + uC;
-      float soil, fert;
-      vec4 gr = groundAt(g, soil, fert);
-      float thick = canopyAt(g, position.xz);
-      float e = 0.5;
-      float c0 = canopyTop(g, position.xz);
-      float cx = canopyTop(g + vec2(e, 0.0), position.xz + vec2(e, 0.0));
-      float cz = canopyTop(g + vec2(0.0, e), position.xz + vec2(0.0, e));
-      // empty spots sink just under the ground and are cut away in the fragment shader
-      float y = gr.x + c0 - (thick < 0.02 ? 0.1 : 0.0);
-      vN = normalize(vec3(-(gr.y + (cx - c0) / e), 1.0, -(gr.z + (cz - c0) / e)));
-      vThick = thick; vAlt = gr.x / uTop; vXZ = position.xz;
-      vec4 mv = modelViewMatrix * vec4(position.x, y, position.z, 1.0);
-      vDist = length(mv.xyz);
-      gl_Position = projectionMatrix * mv;
-    }`,
-  fragmentShader: NOISE + CLOUD_FN + `
-    uniform vec3 uLight, uSky; uniform vec2 uFog; uniform float uScale, uN, uC, uMaxH; uniform sampler2D tObjShadow;
-    varying float vThick, vAlt, vDist; varying vec2 vXZ; varying vec3 vN;
-    // crowns of mixed sizes (about 6-14 m), unevenly spaced: rounded humps from two scattered
-    // layers of crowns over a warped plane (so no regular pattern shows), some crowns missing (a
-    // gap, darker), and a little leafy grain on top. A single regular layer read as scales.
-    float dome(vec2 c, float salt) {
-      vec2 b = floor(c), f = fract(c);
-      float best = 0.0;
-      for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-        vec2 o = vec2(float(i), float(j)), id = b + o + salt;
-        vec2 pt = o + 0.15 + 0.7 * vec2(hash(id), hash(id + 7.1));
-        float r = 0.45 + 0.5 * hash(id + 3.3);
-        float d = length(pt - f) / r;
-        float hgt = hash(id + 9.9) < 0.15 ? 0.25 : 0.6 + 0.4 * hash(id + 5.5);
-        best = max(best, (1.0 - d * d) * hgt);
-      }
-      return clamp(best, 0.0, 1.0);
-    }
-    float crowns(vec2 q) {
-      vec2 w = q + (vec2(vnoise(q * 1.3), vnoise(q * 1.3 + 4.7)) - 0.5) * 0.7;
-      float h = clamp(dome(w * 3.0, 0.0) * (0.45 + 0.2 * vnoise(q * 1.7)) + dome(w * 5.1, 31.0) * 0.45, 0.0, 1.0);
-      return h * 0.85 + vnoise(q * 22.0) * 0.15;
-    }
-    void main() {
-      if (vThick < 0.02) discard;
-      vec2 q = vXZ * uScale;
-      // single crowns are shown only while a crown covers a few pixels; smaller than that they
-      // flicker into dark wavy lines, so they fade into their average shade
-      float near = 1.0 - smoothstep(0.06, 0.16, length(fwidth(q)) * 3.0);
-      float e = 0.01, h0 = crowns(q), hx = crowns(q + vec2(e, 0.0)), hz = crowns(q + vec2(0.0, e));
-      vec3 n = normalize(normalize(vN) + vec3(h0 - hx, 0.0, h0 - hz) / e * 0.03 * near);
-      // conifer higher up, broadleaf lower down, in patches
-      float pat = vnoise(q * 0.8 + 7.0);
-      float conifer = smoothstep(0.4, 0.55, vAlt + (pat - 0.5) * 0.2);
-      vec3 broad = vec3(0.36, 0.53, 0.25), conif = vec3(0.2, 0.37, 0.25);
-      vec3 col = mix(broad, conif, conifer) * (0.84 + 0.32 * vnoise(q * 1.9 + 2.0));
-      // hollows between crowns are darker (light cannot get down into them)
-      col *= mix(0.86, 0.5 + 0.6 * h0, near);
-      col *= mix(0.8, 1.0, smoothstep(0.02, 0.5, vThick));     // the thin edge of the wood
-      float d = max(dot(n, uLight), 0.0);
-      vec3 lit = col * (0.4 + 0.78 * d) + vec3(0.03, 0.05, 0.08) * n.y;
-      lit *= 1.0 - 0.45 * cloudShade(vXZ);
-      lit *= 1.0 - 0.6 * texture2D(tObjShadow, (vXZ + uC) / (uN - 1.0)).a;
-      float haze = smoothstep(uFog.x, uFog.y, vDist);
-      gl_FragColor = vec4(mix(lit, uSky, haze * 0.35), 1.0);
-    }`,
-});
-const canopy = new THREE.Mesh(mesh, canopyMat);
-canopy.frustumCulled = false;
-scene.add(canopy);
-
 // Base slab under the map so it reads as a model on a table.
 const slab = new THREE.Mesh(new THREE.BoxGeometry(N - 1, 6, N - 1),
   new THREE.MeshBasicMaterial({ color: 0x0a1a3a }));
@@ -672,210 +378,40 @@ scene.add(springGroup);
 const springMat = new THREE.MeshBasicMaterial({ color: 0xe8fbff });
 const ringMat = new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, side: THREE.DoubleSide });
 
-// ---- clouds and rain ----
-// Each cloud is a cluster of soft puffs: sprites that face the camera, white on top and greyer
-// underneath, laid out from the cloud's id so it keeps its shape as it drifts. Under it the ground
-// darkens a little (the natural-look shaders read the cloud list, offset away from the sun), and
-// rain falls from it in streaks. A great storm (a typhoon or a stalled monsoon front) is bigger and
-// darker and rains harder; rain the player called is a heavy grey cloud. Up close the clouds thin
-// out so they do not hide the land; the shadows and the rain stay.
-// The cloud layer is drawn by marching a ray through it for each pixel (at half the screen
-// resolution, then laid over the picture): density from the noise and coverage above; light
-// toward the sun followed a few steps through the cloud (Beer-Lambert: light fades with the cloud
-// it crosses), scattered forward more than back (a two-lobed Henyey-Greenstein phase, which gives
-// the bright silver edges when looking toward the sun), with a 'powder' darkening of thin edges
-// facing away from the light, and sky light from above. Thick cloud therefore gets dark grey
-// bases and bright sunlit tops on its own, and a great storm builds a dark tower.
-const cloudTarget = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false });
-const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-const quadGeo = new THREE.PlaneGeometry(2, 2);
-const cloudPass = new THREE.ShaderMaterial({
-  depthTest: false, depthWrite: false,
-  uniforms: { ...cloudUniforms, tH: gridUniforms.tH, uN: gridUniforms.uN, uC: gridUniforms.uC,
-    uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() }, uCamPos: { value: new THREE.Vector3() },
-    uLight: { value: LIGHT }, uSunCol: { value: new THREE.Color(1.0, 0.97, 0.92) }, uAmbTop: { value: new THREE.Color(0.78, 0.85, 0.95) },
-    uAmbLow: { value: new THREE.Color(0.48, 0.55, 0.64) }, uSky: { value: new THREE.Color(0xdce9ef) }, uFog: { value: new THREE.Vector2(N, N * 4) },
-    uSigma: { value: 1.1 / CK }, uSeed: { value: 0 } },
-  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
-  fragmentShader: `
-    precision highp float;
-    ` + CLOUD_FN + `
-    uniform sampler2D tH; uniform float uN, uC, uSigma, uSeed;
-    uniform mat4 uInvProj, uCamWorld; uniform vec3 uCamPos, uLight, uSunCol, uAmbTop, uAmbLow, uSky; uniform vec2 uFog;
-    varying vec2 vUv;
-    float groundAt(vec2 xz) {
-      vec2 g = clamp(xz + uC, vec2(0.0), vec2(uN - 1.001));
-      vec2 b = floor(g), f = g - b; ivec2 i = ivec2(b);
-      float a0 = texelFetch(tH, i, 0).r, a1 = texelFetch(tH, i + ivec2(1, 0), 0).r;
-      float a2 = texelFetch(tH, i + ivec2(0, 1), 0).r, a3 = texelFetch(tH, i + ivec2(1, 1), 0).r;
-      return mix(mix(a0, a1, f.x), mix(a2, a3, f.x), f.y);
-    }
-    float hg(float c, float g) { float g2 = g * g; return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5); }
-    void main() {
-      vec4 vp = uInvProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
-      vec3 rd = normalize((uCamWorld * vec4(vp.xyz / vp.w, 0.0)).xyz), ro = uCamPos;
-      if (abs(rd.y) < 1e-4) rd.y = 1e-4;
-      float t0 = (uBase - ro.y) / rd.y, t1 = (uTopY - ro.y) / rd.y;
-      float tin = max(min(t0, t1), 0.0), tout = max(t0, t1);
-      if (tout <= tin) { gl_FragColor = vec4(0.0); return; }
-      tout = min(tout, tin + uN * 1.2);
-      // behind the land (a low camera looking past a mountain)?
-      if (ro.y < uTopY) {
-        for (int i = 1; i <= 12; i++) {
-          vec3 q = ro + rd * (tin * float(i) / 12.0);
-          if (q.y < groundAt(q.xz)) { gl_FragColor = vec4(0.0); return; }
-        }
-      }
-      const int STEPS = 56;
-      float dt = (tout - tin) / float(STEPS);
-      float jit = fract(sin(dot(gl_FragCoord.xy + uSeed, vec2(12.9898, 78.233))) * 43758.5453);
-      float t = tin + dt * jit;
-      float cosT = dot(rd, uLight);
-      float phase = mix(hg(cosT, 0.55), hg(cosT, -0.25), 0.35);
-      float T = 1.0; vec3 L = vec3(0.0);
-      float ls = (uTopY - uBase) * 0.05;
-      for (int i = 0; i < STEPS; i++) {
-        if (T < 0.02 || t > tout) break;
-        vec3 p = ro + rd * t;
-        vec3 cv = coverAt(p.xz);
-        // cloud right in front of the camera fades out, so flying low does not white out the view
-        float d = cloudDensity(p, cv, true) * smoothstep(0.0, ${(30 * CK).toFixed(1)}, t);
-        if (d > 0.0) {
-          float dl = 0.0;
-          for (int j = 1; j <= 5; j++) {
-            vec3 q = p + uLight * ls * float(j * j) * 0.6;
-            dl += cloudDensity(q, coverAt(q.xz), false) * ls * float(2 * j - 1) * 0.6;
-          }
-          float sig = uSigma * (1.0 + cv.b * 2.0);
-          float Tl = exp(-dl * sig) * 0.85 + exp(-dl * sig * 0.25) * 0.15;   // some light gets through deep cloud
-          float powder = 1.0 - exp(-d * sig * 6.0);
-          float h = clamp((p.y - uBase) / (uTopY - uBase), 0.0, 1.0);
-          vec3 amb = mix(uAmbLow, uAmbTop, h) * mix(1.0, 0.45, cv.b);
-          vec3 S = uSunCol * Tl * phase * mix(0.6, 1.4, powder) * mix(1.0, 0.4, cv.b) + amb;
-          float Ts = exp(-d * sig * dt);
-          L += T * (1.0 - Ts) * S;
-          T *= Ts;
-        }
-        t += dt;
-      }
-      float a = 1.0 - T;
-      float haze = smoothstep(uFog.x, uFog.y, tin);
-      L = mix(L, uSky * a, haze * 0.5);
-      gl_FragColor = vec4(L, a);
-    }`,
-});
-const cloudScene = new THREE.Scene();
-cloudScene.add(new THREE.Mesh(quadGeo, cloudPass));
-const cloudOver = new THREE.ShaderMaterial({
-  depthTest: false, depthWrite: false, transparent: true,
-  blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
-  uniforms: { tCloud: { value: cloudTarget.texture }, uAlpha: { value: 1 } },
-  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
-  fragmentShader: `uniform sampler2D tCloud; uniform float uAlpha; varying vec2 vUv;
-    void main() { gl_FragColor = texture2D(tCloud, vUv) * uAlpha; }`,
-});
-const overScene = new THREE.Scene();
-overScene.add(new THREE.Mesh(quadGeo, cloudOver));
-// zoomed in (the camera down among or below the clouds) the clouds fade away, so the land the
-// player is looking at stays in view; their shadows and rain stay
-function renderWithClouds(camDist) {
-  const alpha = Math.min(1, Math.max(0, (camDist - N * 0.45) / (N * 0.45)));
-  cloudOver.uniforms.uAlpha.value = alpha;
-  if (alpha <= 0) { renderer.setRenderTarget(null); renderer.render(scene, camera); return; }
-  camera.updateMatrixWorld();
-  cloudPass.uniforms.uInvProj.value.copy(camera.projectionMatrixInverse);
-  cloudPass.uniforms.uCamWorld.value.copy(camera.matrixWorld);
-  cloudPass.uniforms.uCamPos.value.copy(camera.position);
-  cloudPass.uniforms.uSeed.value = (cloudPass.uniforms.uSeed.value + 17.3) % 1000;
-  const natural = look === 'natural';
-  cloudPass.uniforms.uSunCol.value.setRGB(natural ? 1.55 : 0.45, natural ? 1.5 : 0.55, natural ? 1.4 : 0.75);
-  cloudPass.uniforms.uAmbTop.value.setRGB(natural ? 0.58 : 0.12, natural ? 0.65 : 0.17, natural ? 0.76 : 0.3);
-  cloudPass.uniforms.uAmbLow.value.setRGB(natural ? 0.3 : 0.05, natural ? 0.35 : 0.08, natural ? 0.43 : 0.16);
-  cloudPass.uniforms.uSky.value.copy(natural ? SKY : new THREE.Color(0x050a18));
-  renderer.setRenderTarget(cloudTarget);
-  renderer.setClearColor(0x000000, 0);
-  renderer.clear();
-  renderer.render(cloudScene, quadCam);
-  renderer.setRenderTarget(null);
-  renderer.render(scene, camera);
-  renderer.autoClear = false;
-  renderer.render(overScene, quadCam);
-  renderer.autoClear = true;
-}
-const MAX_STREAKS = 2400;
-const rainGeo = new THREE.BufferGeometry();
-rainGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_STREAKS * 6), 3));
-rainGeo.setDrawRange(0, 0);
-const rainMat = new THREE.LineBasicMaterial({ color: 0x9fb4c8, transparent: true, opacity: 0.45, depthWrite: false });
-const rain = new THREE.LineSegments(rainGeo, rainMat);
-rain.frustumCulled = false;
-rain.renderOrder = 5;
-scene.add(rain);
-let cloudList = [];
-const seenStorms = new Set();
-let lastStormNote = -1e9;   // one 'great storm' note per 15 s at most
+// Clouds: soft discs floating over the map, drawn from the model's cloud list each frame.
+const cloudTex = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0.55)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+})();
+const cloudGroup = new THREE.Group();
+scene.add(cloudGroup);
+const cloudGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
 function drawClouds(cs) {
-  cloudList = cs;
-  for (const cl of cs) {
-    if (cl[5] === 1 && !seenStorms.has(cl[4])) {
-      seenStorms.add(cl[4]);
-      if (performance.now() - lastStormNote > 15000) { lastStormNote = performance.now(); toast(T.notes.greatStorm()); }
-    }
+  const c = (N - 1) / 2;
+  while (cloudGroup.children.length < cs.length) {
+    cloudGroup.add(new THREE.Mesh(cloudGeo, new THREE.MeshBasicMaterial({
+      map: cloudTex, transparent: true, depthWrite: false, color: 0xffffff })));
   }
-}
-// called every frame: the coverage map follows the model's clouds, and rain falls in streaks
-const coverData = coverTex.image.data;
-function updateClouds(now, camDist) {
-  const c = (N - 1) / 2, k = N / 192;
-  let st = 0;
-  const pos = rainGeo.attributes.position.array;
-  coverData.fill(0);
-  // rain the player called rains for about a second at this speed of time; its cloud is shown over
-  // the spot for about four seconds (1.6 years), fading, so the player can see it
-  const list = cloudList.filter((cl) => cl[5] !== 2);
-  for (const [, x, y, age] of recentRains) list.push([x, y, 15 * k, 4, 9e5 + x * 1000 + y, 2, Math.max(0, 1 - age / 1.6)]);
-  const cell = (N - 1 + 2 * COVER_M) / COVER_N;   // world units per coverage texel
-  for (const cl of list) {
-    const [x, y, r, power, id, kind, alpha = 1] = cl;
-    const heavy = kind === 1 ? 1 : kind === 2 ? 0.8 : Math.min(1, Math.max(0, (power - 0.8) / 0.8)) * 0.5;
-    // how much of the sky is cloud, how high it towers (share of the layer), how dark and dense
-    const cov = (kind === 1 ? 0.85 : kind === 2 ? 0.8 : 0.3 + 0.12 * heavy) * Math.min(1, alpha * 2.5);
-    const top = kind === 1 ? 1 : kind === 2 ? 0.32 : 0.3 + 0.15 * heavy;
-    const dark = kind ? 0.6 : 0.25 * heavy;
-    const R = (kind === 2 ? 1.4 : kind === 1 ? 0.95 : 0.75) * r;
-    const gx = (x - c - cloudUniforms.uCoverO.value) / cell, gy = (y - c - cloudUniforms.uCoverO.value) / cell, gr = R / cell;
-    for (let py = Math.max(0, Math.floor(gy - gr)); py <= Math.min(COVER_N - 1, Math.ceil(gy + gr)); py++) {
-      for (let px = Math.max(0, Math.floor(gx - gr)); px <= Math.min(COVER_N - 1, Math.ceil(gx + gr)); px++) {
-        const d = Math.hypot(px + 0.5 - gx, py + 0.5 - gy) / gr;
-        if (d >= 1) continue;
-        const f = 1 - sstep(0.45, 1, d), i = (py * COVER_N + px) * 4;
-        const v = cov * f;
-        if (v > coverData[i]) coverData[i] = v;
-        if (f > 0.2 && top > coverData[i + 1]) coverData[i + 1] = top;
-        if (dark * f > coverData[i + 2]) coverData[i + 2] = dark * f;
-      }
-    }
-    // rain: streaks falling from the cloud base to the ground, harder from heavier clouds
-    const streaks = Math.round((10 + 50 * heavy) * Math.min(1.5, power) * Math.min(1, alpha * 2.5));
-    for (let j = 0; j < streaks && st < MAX_STREAKS; j++) {
-      const a = hash(id, 100 + j) * 6.2832, d = Math.sqrt(hash(id, 300 + j)) * 0.7 * r;
-      const sx = x + Math.cos(a) * d, sy = y + Math.sin(a) * d;
-      if (sx < 1 || sy < 1 || sx > N - 2 || sy > N - 2) continue;
-      const ground = surfaceAt(sx, sy)[0], top0 = CLOUD_BASE;
-      const ph = (now * 0.0006 * (1 + hash(id, 500 + j)) + hash(id, 700 + j)) % 1;
-      const yh = top0 - ph * (top0 - ground), len = 4 * k;
-      if (yh - len < ground) continue;
-      pos.set([sx - c, yh, sy - c, sx - c + 0.4 * k, yh - len, sy - c + 0.3 * k], st * 6);
-      st++;
-    }
-  }
-  coverTex.needsUpdate = true;
-  // the cloud shapes drift slowly through the noise, so the clouds billow and change
-  cloudUniforms.uWind.value.set(now * 0.000004, now * 0.0000015, now * 0.000003);
-  cloudPass.uniforms.uFog.value.set(camDist + N * 0.3, camDist + N * 3);
-  rainGeo.attributes.position.needsUpdate = true;
-  rainGeo.setDrawRange(0, st * 2);
-  rainMat.opacity = look === 'natural' ? 0.35 : 0.3;
+  cloudGroup.children.forEach((m, k) => {
+    const cl = cs[k];
+    m.visible = !!cl;
+    if (!cl) return;
+    const [x, y, r, power] = cl;
+    m.position.set(x - c, TOP + 14 * N / 192, y - c);
+    m.scale.setScalar(r * 1.25);
+    // fade in and out at the map edge so clouds do not pop
+    const edge = Math.min(x, y, N - x, N - y);
+    m.material.color.setHex(cloudLook[0]);
+    m.material.opacity = cloudLook[1] * Math.min(1, power) * Math.max(0, Math.min(1, (edge + r) / r));
+  });
 }
 
 // ---- villages: warm lights on the blue ground ----
@@ -1519,22 +1055,19 @@ function buildRoads(alive) {
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 let groundH = new Float32Array(N * N); // latest ground heights, for tapping
 let groundD = new Float32Array(N * N); // latest soil depths, for where houses can stand
-let groundT = new Float32Array(N * N); // latest forest cover, for the 3D trees up close
 let pending = null;                     // newest snapshot not yet drawn
 let springsKey = '';
 
 function useTerrain(t) {
-  groundH = t.H; groundD = t.D; groundT = t.T;
+  groundH = t.H; groundD = t.D;
   setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T); setGrid(tex.works, t.works);
 }
 
 function useSnapshot(m) {
   const b = m.b;
-  setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd); setGrid(tex.trace, b.trace); setGrid(tex.line, b.line);
+  setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd); setGrid(tex.trace, b.trace);
   if (m.terrain) useTerrain(m.terrain);
   drawClouds(m.clouds);
-  if (m.touchLog) updateTouchLog(m.touchLog);
-  if (m.notes) for (const [key, y] of m.notes) toast(T.notes[key]?.(y));
   drawVillages(m.villages);
   villageList = m.villages;
   // ?pick opens the story of the largest village once there is one (for screenshots)
@@ -1557,12 +1090,12 @@ function useSnapshot(m) {
   naturalTerrainMat.uniforms.uSnow.value = 0.72 + 0.1 * m.warm;
   const spell = T.climate(m.wet, m.warm);
   ui.clock.textContent = m.alive ? T.clockVillages(m.year, spell, m.alive, m.people) : T.clock(m.year, spell);
-  waterSeen = b.wet.slice();
+  waterSeen = b.vis.slice();
   const key = m.springs.join(';') + '|' + m.stones.join(';');
   if (key !== springsKey || m.terrain) { springsKey = key; rebuildSprings(m.springs, m.stones); }
   showTouches(m.touches);
   // hand the buffers back so the worker can reuse them, and ask for the next picture
-  worker.postMessage({ type: 'want', b }, [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer, b.wet.buffer, b.line.buffer]);
+  worker.postMessage({ type: 'want', b }, [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer]);
 }
 
 worker.onmessage = (e) => {
@@ -1612,102 +1145,6 @@ function rebuildSprings(list, stones = []) {
     ring.position.set(x - c, h + 0.3, y - c);
     springGroup.add(dot, ring);
   }
-}
-
-// ---- touches: what the player did, drawn so it can be seen ----
-// A new touch plays a short animation (a stone drops in and splashes or raises dust; called rain,
-// a spring or a planting sends out a ring as wide as what it reaches). Planted trees show as
-// saplings that grow for about 25 years, until the forest itself shows. What came of a touch is
-// told in short notes (see followTouches in worker.js).
-const saplingGeo = new THREE.ConeGeometry(0.5, 1.5, 6).translate(0, 0.75, 0);
-const MAX_SAPLINGS = 800;
-const saplings = new THREE.InstancedMesh(saplingGeo, new THREE.MeshLambertMaterial({ color: 0x3f7a3c }), MAX_SAPLINGS);
-saplings.count = 0;
-saplings.frustumCulled = false;
-scene.add(saplings);
-const effectGroup = new THREE.Group();
-scene.add(effectGroup);
-const effectRing = new THREE.RingGeometry(0.85, 1, 48).rotateX(-Math.PI / 2);
-const effects = [];       // { kind, x, y, t0, objs }
-const seenTouches = new Set();
-let firstLog = true;
-let recentRains = [];   // [kind, x, y, age] of rain called less than 1.6 years ago
-function updateTouchLog(log) {
-  const k = N / 192;
-  for (const [kind, x, y, age] of log) {
-    const key = `${kind}:${x}:${y}`;
-    if (seenTouches.has(key)) continue;
-    seenTouches.add(key);
-    if (!firstLog && age < 0.5) effects.push({ kind, x, y, t0: performance.now(), objs: null });
-  }
-  firstLog = false;
-  recentRains = log.filter((t) => t[0] === 1 && t[3] < 1.6);
-  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), p3 = new THREE.Vector3(), s3 = new THREE.Vector3();
-  let n = 0;
-  for (const [kind, x, y, age] of log) {
-    if (kind !== 2 || age > 35) continue;
-    const grow = (0.1 + 0.3 * Math.min(1, age / 25)) * k;
-    for (let j = 0; j < 26 && n < MAX_SAPLINGS; j++) {
-      const a = hash(x * 7 + y, j) * 6.2832, d = Math.sqrt(hash(y * 7 + x, j + 50)) * 3 * k;
-      const px = x + Math.cos(a) * d, py = y + Math.sin(a) * d;
-      if (px < 1 || py < 1 || px > N - 2 || py > N - 2) continue;
-      if (waterSeen[Math.round(py) * N + Math.round(px)] > 0.07) continue;
-      const sz = grow * (0.7 + 0.6 * hash(x + j, y));
-      p3.set(px - C, surfaceAt(px, py)[0] - 0.05 * sz, py - C);
-      s3.set(sz, sz, sz);
-      m4.compose(p3, q, s3);
-      saplings.setMatrixAt(n++, m4);
-    }
-  }
-  saplings.count = n;
-  saplings.instanceMatrix.needsUpdate = true;
-}
-function updateEffects(now) {
-  const k = N / 192;
-  for (let e = effects.length - 1; e >= 0; e--) {
-    const fx = effects[e], t = (now - fx.t0) / 1000;
-    const gx = fx.x - C, gz = fx.y - C, ground = surfaceAt(fx.x, fx.y)[0];
-    if (!fx.objs) {
-      const color = fx.kind === 2 ? 0x6fbf5a : fx.kind === 0 && waterSeen[fx.y * N + fx.x] <= 0.07 ? 0xb59e78 : 0xbfe6ff;
-      const ring = new THREE.Mesh(effectRing, new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }));
-      ring.renderOrder = 6;
-      const rock = fx.kind === 0 ? new THREE.Mesh(stoneGeo, stoneMat) : null;
-      fx.objs = [ring, rock].filter(Boolean);
-      effectGroup.add(...fx.objs);
-    }
-    const [ring, rock] = fx.objs;
-    // a stone falls for 0.6 s, then the ring goes out; the others start with the ring
-    const fall = fx.kind === 0 ? 0.6 : 0;
-    if (rock) {
-      const f = Math.min(1, t / fall), r = 2.2 * k;
-      rock.scale.set(r * 1.2, r * 0.8, r);
-      rock.rotation.set(t * 3, t * 2, 0);
-      rock.position.set(gx, ground + r * 0.5 + (1 - f * f) * 30 * k, gz);
-      rock.visible = f < 1;
-    }
-    const reach = (fx.kind === 1 ? 14 : fx.kind === 2 ? 3 : 4) * k * (fx.kind === 3 ? 1.5 : 1.2);
-    const rt = Math.max(0, (t - fall) / 1.4);
-    ring.visible = t >= fall;
-    ring.position.set(gx, ground + 0.3 * k, gz);
-    ring.scale.setScalar(Math.max(0.01, reach * (1 - (1 - Math.min(1, rt)) ** 2)));
-    ring.material.opacity = 0.85 * (1 - Math.min(1, rt));
-    if (rt >= 1) {
-      for (const o of fx.objs) { effectGroup.remove(o); if (o !== rock) o.material.dispose(); }
-      effects.splice(e, 1);
-    }
-  }
-}
-// short notes at the top of the screen, a few at a time, each fading after a few seconds
-const toastBox = document.getElementById('toast');
-function toast(text) {
-  if (!text || !toastBox) return;
-  const d = document.createElement('div');
-  d.className = 'note';
-  d.textContent = text;
-  toastBox.appendChild(d);
-  while (toastBox.children.length > 3) toastBox.firstChild.remove();
-  setTimeout(() => d.classList.add('gone'), 6500);
-  setTimeout(() => d.remove(), 7600);
 }
 
 // ---- UI ----
@@ -1815,7 +1252,6 @@ function applyLook(name) {
   look = name;
   const L = looks[name];
   terrain.material = L.terrain;
-  canopy.visible = !!L.day;
   water.material = L.water;
   scene.background = L.bg;
   slab.material.color.setHex(L.slab);
@@ -1834,6 +1270,7 @@ function applyLook(name) {
   roadMat.blending = L.road.blending;
   roadMat.needsUpdate = true;
   cloudLook = L.cloud;
+  cloudGroup.children.forEach((m) => m.material.color.setHex(L.cloud[0]));
   document.body.dataset.look = name;
   ui.look.textContent = T[L.label];
   try { localStorage.setItem('look', name); } catch {}
@@ -1924,9 +1361,6 @@ function tapAt(cx, cy) {
 function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h);
-  // clouds are marched at half the drawing resolution (a third on high-density screens)
-  const cs = dpr > 1.5 ? 1 / 3 : 1 / 2;
-  cloudTarget.setSize(Math.max(1, Math.round(w * dpr * cs)), Math.max(1, Math.round(h * dpr * cs)));
   // point sizes are in world units: scale by the drawing height so they match the ground
   lightMat.uniforms.uScale.value = h * dpr / (2 * Math.tan(THREE.MathUtils.degToRad(42 / 2)));
   camera.aspect = w / h;
@@ -1995,9 +1429,7 @@ renderer.setAnimationLoop((now) => {
   }
   naturalTerrainMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
   naturalWaterMat.uniforms.uFog.value.set(camDist + N * 0.2, camDist + N * 1.4);
-  updateClouds(now, camDist);
-  updateEffects(now);
-  renderWithClouds(camDist);
+  renderer.render(scene, camera);
   frame++;
   if (perf) {
     perf.frames++;

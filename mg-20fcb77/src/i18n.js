@@ -5,8 +5,6 @@ export const TEXT = {
     title: '이름 미정', pageTitle: '이름 미정',
     description: '산맥 위에 물이 흐르고 마을이 자라는 시뮬레이션',
     hint: '도구를 고르고 땅을 톡 · 마을을 누르면 마을 이야기',
-    // the model runs fast on purpose; said once, under the hint (see README, 실제와의 비교)
-    speedNote: '빨리 감은 모형이에요: 땅과 강은 실제보다 수십 배, 마을은 열 배쯤 빨리 변해요',
     stone: '돌', rain: '비', tree: '나무', spring: '샘',
     fast: '빠르게', regen: '새 지형', toSim: '시뮬레이션', toNatural: '자연', lang: 'EN',
     touches: '손길: 10년에 하나씩 차올라요', close: '닫기',
@@ -21,25 +19,11 @@ export const TEXT = {
     founded: (y) => `세운 해 ${y}년`, river: '물: 강가', well: '물: 우물에 기댐',
     wood: (w) => `땔감: ${w}`, woodLevels: ['넉넉함', '빠듯함', '모자람'], floods: (n) => `홍수 ${n}번`,
     year: (y) => `${y}년`,
-    // what came of the player's touches, and big weather (see followTouches in worker.js)
-    notes: {
-      stoneDry: () => '돌 둘레에 물길이 없어요. 물이 흐르는 골에 놓아야 물길이 바뀌어요',
-      stoneMoved: (y) => `돌을 놓은 지 ${y}년: 물길이 옮겨 갔어요`,
-      treePlanted: () => '어린나무를 심었어요. 숲이 되기까지 수십 년 걸려요',
-      treeGrown: (y) => `심은 나무가 ${y}년 만에 숲이 되었어요`,
-      springRiver: () => '샘물이 개울이 되어 흘러요',
-      springVillage: (y) => `샘을 낸 지 ${y}년: 샘물 곁에 새 마을이 생겼어요`,
-      rainFlood: () => '부른 비로 개울이 넘쳤어요',
-      rainVillage: () => '부른 비에 마을이 물에 잠겼어요',
-      rainQuiet: () => '부른 비는 땅에 스며들고 개울로 빠져나갔어요',
-      greatStorm: () => '큰비가 몰려와요',
-    },
   },
   en: {
     title: 'Untitled', pageTitle: 'Untitled',
     description: 'Water runs down a mountain range and villages grow along it',
     hint: 'Pick a tool and tap the ground · tap a village for its story',
-    speedNote: 'A fast-forwarded model: land and rivers change tens of times faster than real ones, villages about ten times',
     stone: 'Stone', rain: 'Rain', tree: 'Tree', spring: 'Spring',
     fast: 'Faster', regen: 'New land', toSim: 'Simulation', toNatural: 'Natural', lang: '한',
     touches: 'Touches: one comes back every 10 years', close: 'Close',
@@ -53,18 +37,6 @@ export const TEXT = {
     founded: (y) => `Founded in year ${y}`, river: 'Water: river', well: 'Water: wells',
     wood: (w) => `Firewood: ${w}`, woodLevels: ['plenty', 'tight', 'short'], floods: (n) => `Floods: ${n}`,
     year: (y) => `Year ${y}`,
-    notes: {
-      stoneDry: () => 'No stream runs by this stone. Put one in a valley with water to turn a stream',
-      stoneMoved: (y) => `${y} years after the stone: the stream has moved`,
-      treePlanted: () => 'Saplings planted. It takes decades to become a wood',
-      treeGrown: (y) => `The planted trees became a wood in ${y} years`,
-      springRiver: () => "The spring's water now runs as a stream",
-      springVillage: (y) => `${y} years after the spring: a new village by its water`,
-      rainFlood: () => 'The rain you called flooded the brooks',
-      rainVillage: () => 'The rain you called flooded a village',
-      rainQuiet: () => 'The rain you called soaked in and ran off down the streams',
-      greatStorm: () => 'A great storm is coming',
-    },
   },
 };
 
