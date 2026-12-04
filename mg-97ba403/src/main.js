@@ -89,10 +89,13 @@ const WATER_AT = `
   // 0.07 (the drawn edge) at the half width; the signed distance blends exactly between grid points.
   // Between two streams the grid points on either side carry opposite signs, which blend to zero;
   // the blended plain distance (at most ~0.36 cell too large near a line) rules that out.
-  float lineAt(vec2 g) {
+  vec3 lineSWD(vec2 g) {   // blended signed distance, half width, plain distance
     int n = int(uN) * 2;
     vec2 h = g * 2.0, b = floor(h), f = h - b; ivec2 i = ivec2(b);
-    vec3 sw = mix(mix(fetchRG(i, n), fetchRG(i + ivec2(1, 0), n), f.x), mix(fetchRG(i + ivec2(0, 1), n), fetchRG(i + ivec2(1, 1), n), f.x), f.y);
+    return mix(mix(fetchRG(i, n), fetchRG(i + ivec2(1, 0), n), f.x), mix(fetchRG(i + ivec2(0, 1), n), fetchRG(i + ivec2(1, 1), n), f.x), f.y);
+  }
+  float lineAt(vec2 g) {
+    vec3 sw = lineSWD(g);
     float d = max(abs(sw.x), sw.z - 0.36);
     return 0.07 + (sw.y - d) * 0.3;
   }
@@ -374,11 +377,11 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
   uniforms: {
     ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
     uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N }, ...cloudUniforms,
-    uTreeC: { value: new THREE.Vector2() }, uTreeR: { value: 0 },
+    uTreeC: { value: new THREE.Vector2() }, uTreeR: { value: 0 }, tObjShadow: { value: null },
   },
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + `
-    uniform float uMaxH, uSnow, uScale, uN, uC, uTreeR; uniform vec2 uTreeC; uniform sampler2D tVis, tLine;
+    uniform float uMaxH, uSnow, uScale, uN, uC, uTreeR; uniform vec2 uTreeC; uniform sampler2D tVis, tLine, tObjShadow;
     ` + WATER_AT + CLOUD_FN + ` uniform vec3 uLight, uSky; uniform vec2 uFog;
     varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
     void main() {
@@ -457,11 +460,15 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       col = mix(col, vec3(0.62, 0.61, 0.58), dam * 0.9);
       // ground along the water is damp: darker and a little greener, so the shore blends in
       col *= mix(vec3(1.0), vec3(0.86, 0.91, 0.87), smoothstep(0.05, 0.15, wetF));
+      // right at the water's edge: wet earth and gravel
+      float bank = smoothstep(0.03, 0.062, wetF) * (1.0 - smoothstep(0.066, 0.075, wetF));
+      col = mix(col, vec3(0.42, 0.40, 0.33) * (0.85 + 0.3 * vnoise(vXZ * uScale * 9.0)), bank * 0.75);
       float d = max(dot(n, uLight), 0.0);
       vec3 lit = col * (0.46 + 0.72 * d) + vec3(0.03, 0.05, 0.08) * n.y;
       lit *= 0.95 + nz * 0.1;
       lit *= 1.0 - 0.22 * clamp(vCav, 0.0, 1.0) + 0.08 * clamp(-vCav, 0.0, 1.0);
       lit *= 1.0 - 0.45 * cloudShade(vXZ);  // under a cloud
+      lit *= 1.0 - 0.6 * texture2D(tObjShadow, (vXZ + uC) / (uN - 1.0)).a;  // houses and trees
       float haze = smoothstep(uFog.x, uFog.y, vDist);
       gl_FragColor = vec4(mix(lit, uSky, haze * 0.35), 1.0);
     }`,
@@ -500,6 +507,25 @@ const naturalWaterMat = new THREE.ShaderMaterial({
       float fast = clamp(vS / 9.0, 0.0, 1.0);
       vec3 col = mix(vec3(0.33, 0.58, 0.66), vec3(0.17, 0.38, 0.54), depth);
       col = mix(col, vec3(0.70, 0.80, 0.80), fast * 0.18);
+      // A river line (not a lake): deeper green-blue down the middle, shallow and clear toward the
+      // banks, and ripples drawn out along the flow, moving downstream. The line's signed distance
+      // grows to the left of the way it was traced, which is downstream, so its gradient gives the
+      // flow direction exactly.
+      vec2 gw = vPos.xz + uC;
+      vec3 sw = lineSWD(gw);
+      if (sw.y > 0.01 && linW(tVis, gw, int(uN)) < vW - 0.005) {
+        float rel = clamp(abs(sw.x) / sw.y, 0.0, 1.0);          // 0 mid-stream, 1 at the bank
+        float e = 0.2;
+        vec2 gr = vec2(lineSWD(gw + vec2(e, 0.0)).x - sw.x, lineSWD(gw + vec2(0.0, e)).x - sw.x);
+        vec2 down = normalize(vec2(gr.y, -gr.x) + 1e-6);
+        float along = dot(gw, down) * 192.0 / uN, across = sw.x * 192.0 / uN;
+        float run = uTime * (0.5 + 0.9 * fast);
+        float rip = vnoise(vec2(along * 1.6 - run, across * 7.0)) * 0.6 + vnoise(vec2(along * 3.7 - run * 1.6, across * 13.0)) * 0.4;
+        vec3 deep = vec3(0.13, 0.34, 0.42), shallow = vec3(0.40, 0.60, 0.58);
+        vec3 rc = mix(deep, shallow, smoothstep(0.15, 1.0, rel));
+        rc += (smoothstep(0.55, 0.85, rip) * 0.12 - 0.03) * (1.0 - rel * 0.7);
+        col = mix(col, rc, 0.85);
+      }
       float spec = pow(max(dot(reflect(-uLight, n), vView), 0.0), 80.0);
       float fres = pow(1.0 - max(dot(n, vView), 0.0), 4.0);
       col = mix(col, uSky * 0.95, fres * 0.5) + spec * 0.35;
@@ -795,6 +821,177 @@ function hash(a, b) { // small deterministic random in 0..1
 
 let waterSeen = new Float32Array(N * N); // latest drawn water (visibility), for houses and roads
 
+// ---- shadows of houses and trees on the ground ----
+// Drawn into a texture over the whole map (4 texels a cell, at most 1024 across) whenever the
+// houses or the near trees change, and the ground shader darkens by it, so the shadows lie on the
+// slopes exactly. A house casts its footprint swept away from the sun as far as its height
+// reaches (several faint copies, so the shadow is darkest at the wall); a tree casts a soft round
+// shadow of its crown, plus a little dark at its foot.
+const SH_S = Math.min(1024, 4 * N);
+const shadowCanvas = document.createElement('canvas');
+shadowCanvas.width = shadowCanvas.height = SH_S;
+const shadowCtx = shadowCanvas.getContext('2d');
+const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+shadowTex.flipY = false;
+const shadowDot = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+  gr.addColorStop(0, 'rgba(0,0,0,1)'); gr.addColorStop(0.55, 'rgba(0,0,0,0.75)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 32, 32);
+  return c;
+})();
+let shadowHomes = [], shadowTrees = [];
+naturalTerrainMat.uniforms.tObjShadow.value = shadowTex;
+function drawObjectShadows() {
+  const ctx = shadowCtx, sc = SH_S / (N - 1);
+  ctx.clearRect(0, 0, SH_S, SH_S);
+  ctx.fillStyle = 'rgba(0,0,0,0.16)';
+  for (const h of shadowHomes) {
+    const H = (h.ruin ? 0.3 : 0.9) * h.s;
+    for (let t = 0; t <= 4; t++) {
+      const f = t / 4;
+      ctx.save();
+      ctx.translate((h.x + SUN_SHIFT.x * H * f) * sc, (h.y + SUN_SHIFT.y * H * f) * sc);
+      ctx.rotate(h.a);
+      ctx.fillRect(-0.55 * h.s * sc, -0.4 * h.s * sc, 1.1 * h.s * sc, 0.8 * h.s * sc);
+      ctx.restore();
+    }
+  }
+  for (const [x, y, hgt, r] of shadowTrees) {
+    const R = r * sc;
+    ctx.globalAlpha = 0.45;
+    ctx.drawImage(shadowDot, (x + SUN_SHIFT.x * hgt * 0.55) * sc - R, (y + SUN_SHIFT.y * hgt * 0.55) * sc - R, 2 * R, 2 * R);
+    ctx.globalAlpha = 0.35;
+    ctx.drawImage(shadowDot, x * sc - R * 0.5, y * sc - R * 0.5, R, R);
+  }
+  ctx.globalAlpha = 1;
+  shadowTex.needsUpdate = true;
+}
+
+// ---- houses and trees, shaded like the land ----
+// One shader for walls, roofs and trees, with the same light, sky light and distance haze as the
+// ground, and the surface worked out from the position on the object: lime-plastered walls with
+// timber posts and beams, a stone footing, dark lattice windows and a door; roofs in courses of
+// tiles (or slates) with seams, or combed thatch, darker at the eaves, with a ridge; tree crowns in
+// clumps of leaves, darker underneath and inside, lit through at the edges against the sun, on
+// barked trunks. Plain flat colours made them look like toys next to the land.
+const objUniforms = { uLight: { value: LIGHT }, uSky: { value: SKY }, uFog: naturalTerrainMat.uniforms.uFog };
+function objectMaterial(part) {
+  return new THREE.ShaderMaterial({
+    defines: { PART: part },
+    vertexColors: part === 2,
+    side: part === 1 ? THREE.DoubleSide : THREE.FrontSide,
+    uniforms: objUniforms,
+    vertexShader: `
+      #if PART == 1
+      attribute float aStyle;
+      varying float vStyle;
+      #endif
+      varying vec3 vN, vLocal, vCol, vView; varying float vDist, vLeaf;
+      void main() {
+        mat4 im = mat4(1.0);
+        #ifdef USE_INSTANCING
+        im = instanceMatrix;
+        #endif
+        vec4 wp = modelMatrix * im * vec4(position, 1.0);
+        vN = normalize(mat3(modelMatrix * im) * normal);
+        vLocal = position;
+        vec3 c = vec3(1.0);
+        #ifdef USE_COLOR
+        c *= color;
+        #endif
+        #ifdef USE_INSTANCING_COLOR
+        c *= instanceColor;
+        #endif
+        vCol = c;
+        vLeaf = 0.0;
+        #if PART == 1
+        vStyle = aStyle;
+        #endif
+        #if PART == 2
+        // white vertex colour marks the leaves, tinted per tree; the trunk keeps its bark colour
+        vLeaf = step(0.9, color.g);
+        #ifdef USE_INSTANCING_COLOR
+        vCol = vLeaf > 0.5 ? instanceColor : color;
+        #endif
+        #endif
+        vView = normalize(cameraPosition - wp.xyz);
+        vec4 mv = viewMatrix * wp;
+        vDist = length(mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: NOISE + `
+      uniform vec3 uLight, uSky; uniform vec2 uFog;
+      #if PART == 1
+      varying float vStyle;
+      #endif
+      varying vec3 vN, vLocal, vCol, vView; varying float vDist, vLeaf;
+      float band(float x, float a, float b) { return step(a, x) * step(x, b); }
+      void main() {
+        vec3 n = normalize(vN);
+        if (!gl_FrontFacing) n = -n;
+        vec3 p = vLocal, col = vCol;
+        float wrap = 0.0;
+        #if PART == 0
+          // walls of a box 1 x 0.55 x 0.7 standing on y = 0
+          bool front = abs(n.z) > 0.7, side = abs(n.x) > 0.7;
+          float u = front ? p.x : p.z;
+          col *= 0.94 + 0.1 * vnoise(p.xy * 40.0 + p.z * 17.0);
+          vec3 timber = vec3(0.33, 0.24, 0.17);
+          float post = front ? max(band(abs(p.x), 0.45, 0.6), band(abs(abs(p.x) - 0.17), 0.0, 0.022))
+                             : band(abs(p.z), 0.3, 0.4);
+          float beam = max(band(p.y, 0.47, 0.6), band(abs(p.y - 0.3), 0.0, 0.012));
+          col = mix(col, timber, max(post, beam) * (side || front ? 1.0 : 0.0));
+          col = mix(col, vec3(0.52, 0.5, 0.46) * (0.85 + 0.3 * vnoise(p.xz * 60.0)), band(p.y, -0.1, 0.06));   // stone footing
+          if (front) {
+            float win = band(p.y, 0.16, 0.3) * band(abs(abs(p.x) - 0.32), 0.0, 0.07);
+            float lat = step(0.5, fract(p.x * 70.0)) * step(0.5, fract(p.y * 70.0));
+            col = mix(col, mix(vec3(0.16, 0.12, 0.09), vec3(0.62, 0.55, 0.42), lat * 0.5), win);
+            col = mix(col, vec3(0.28, 0.2, 0.13), band(p.y, 0.06, 0.36) * band(abs(p.x), 0.0, 0.06) * step(0.0, p.z));   // door
+          }
+          col *= mix(0.72, 1.0, smoothstep(0.0, 0.18, p.y));      // darker at the foot
+          col *= mix(1.0, 0.78, smoothstep(0.42, 0.55, p.y));     // under the eaves
+        #elif PART == 1
+          // the gable roof: ridge along x at y = 0.9, eaves at y = 0.55, |z| = 0.44
+          float down = clamp((0.9 - p.y) / 0.35, 0.0, 1.0);        // 0 at the ridge, 1 at the eave
+          if (abs(n.x) > 0.8) { col *= 0.62; }                      // the gable ends
+          else if (vStyle > 1.5) {                                  // thatch: combed straw
+            float straw = vnoise(vec2(p.x * 55.0, down * 5.0)) * 0.6 + vnoise(vec2(p.x * 140.0, down * 12.0)) * 0.4;
+            col *= 0.78 + 0.38 * straw;
+            col *= mix(1.0, 0.72, smoothstep(0.82, 1.0, down));
+          } else {                                                  // tiles or slates in courses
+            float rows = vStyle > 0.5 ? 13.0 : 10.0;
+            float rr = down * rows, row = floor(rr), fr = fract(rr);
+            float seam = fract(p.x * (vStyle > 0.5 ? 13.0 : 18.0) + row * 0.5);
+            float tile = smoothstep(0.0, 0.18, fr) * (0.82 + 0.18 * smoothstep(0.0, 0.1, seam) * smoothstep(1.0, 0.9, seam));
+            if (vStyle < 0.5) tile *= 0.9 + 0.1 * sin(seam * 6.2832);   // the curve of round tiles
+            col *= (0.7 + 0.32 * tile) * (0.92 + 0.16 * hash(vec2(row, floor(p.x * 18.0 + row * 0.5))));
+          }
+          col *= mix(0.8, 1.0, smoothstep(0.0, 0.06, down));      // the ridge
+        #else
+          if (vLeaf > 0.5) {
+            float c1 = vnoise(p.xz * 11.0 + p.y * 7.0) * 0.6 + vnoise(vec2(p.x + p.z, p.y) * 24.0) * 0.4;
+            col *= 0.66 + 0.5 * c1;                                 // clumps of leaves
+            col *= mix(0.62, 1.0, smoothstep(0.25, 0.85, p.y));      // shade low in the crown
+            col *= mix(0.75, 1.0, smoothstep(-0.6, 0.5, n.y));       // and underneath
+            wrap = 0.35;
+          } else {
+            col *= 0.8 + 0.3 * vnoise(vec2(atan(p.x, p.z) * 3.0, p.y * 40.0));
+          }
+        #endif
+        float d = clamp((dot(n, uLight) + wrap) / (1.0 + wrap), 0.0, 1.0);
+        vec3 lit = col * (0.46 + 0.72 * d) + vec3(0.03, 0.05, 0.08) * max(n.y, 0.0);
+        #if PART == 2
+          // sun through the edges of the leaves when looking toward it
+          lit += vCol * 0.35 * pow(1.0 - max(dot(n, vView), 0.0), 2.0) * max(dot(-vView, uLight), 0.0) * vLeaf;
+        #endif
+        float haze = smoothstep(uFog.x, uFog.y, vDist);
+        gl_FragColor = vec4(mix(lit, uSky, haze * 0.35), 1.0);
+      }`,
+  });
+}
+
 // ---- houses (natural look): small 3D houses along a street, fields around ----
 const MAX_HOUSES = 3000;
 const bodyGeo = new THREE.BoxGeometry(1, 0.55, 0.7).translate(0, 0.275, 0);
@@ -811,9 +1008,9 @@ const roofGeo = (() => {
   g.computeVertexNormals();
   return g;
 })();
-const houseMat = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
-const bodies = new THREE.InstancedMesh(bodyGeo, houseMat, MAX_HOUSES);
-const roofs = new THREE.InstancedMesh(roofGeo, houseMat.clone(), MAX_HOUSES);
+roofGeo.setAttribute('aStyle', new THREE.InstancedBufferAttribute(new Float32Array(MAX_HOUSES), 1));
+const bodies = new THREE.InstancedMesh(bodyGeo, objectMaterial(0), MAX_HOUSES);
+const roofs = new THREE.InstancedMesh(roofGeo, objectMaterial(1), MAX_HOUSES);
 bodies.count = roofs.count = 0;
 bodies.frustumCulled = roofs.frustumCulled = false;
 const houseGroup = new THREE.Group();
@@ -928,7 +1125,9 @@ function roofColour(home, out) {
   const v = hash(home.id, home.j + 900);
   const pickStyle = (r) => (r < 0.45 ? 0 : r < 0.8 ? 2 : 1);
   const style = hash(home.id, 31) < 0.8 ? pickStyle(hash(home.id, 32)) : pickStyle(v);
-  const [r, g, b] = ROOF_STYLES[hash(home.id, home.j + 950) < 0.85 ? style : (style + 1) % 3];
+  const st = hash(home.id, home.j + 950) < 0.85 ? style : (style + 1) % 3;
+  home.style = st;
+  const [r, g, b] = ROOF_STYLES[st];
   return out.setRGB(r * (0.9 + v * 0.2), g * (0.9 + v * 0.2), b * (0.9 + v * 0.2));
 }
 
@@ -1005,6 +1204,7 @@ function drawVillages(list) {
     bodies.setColorAt(h, wall);
     if (home.ruin) roofC.setRGB(0.55, 0.52, 0.48); else roofColour(home, roofC);
     roofs.setColorAt(h, roofC);
+    roofGeo.attributes.aStyle.array[h] = home.ruin ? 0 : home.style;   // 0 tiles, 1 slate, 2 thatch
     h++;
     pos.push(home.x - c, base + (home.ruin ? 0.3 : 0.75) * home.s, home.y - c);
     if (home.ruin) { size.push(2.2); col.push(0.35, 0.42, 0.55); kind.push(2); }
@@ -1020,6 +1220,9 @@ function drawVillages(list) {
   }
   bodies.count = roofs.count = h;
   bodies.instanceMatrix.needsUpdate = roofs.instanceMatrix.needsUpdate = true;
+  roofGeo.attributes.aStyle.needsUpdate = true;
+  shadowHomes = homes.slice(0, h);
+  drawObjectShadows();
   if (bodies.instanceColor) bodies.instanceColor.needsUpdate = true;
   if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
   lightGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -1231,7 +1434,7 @@ function treeGeometry(kind) {
   return g;
 }
 const MAX_TREES = 9000;
-const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const treeMat = objectMaterial(2);
 const treeMeshes = [0, 1].map((kind) => {
   const m = new THREE.InstancedMesh(treeGeometry(kind), treeMat, MAX_TREES);
   m.count = 0; m.frustumCulled = false;
@@ -1247,7 +1450,11 @@ function updateTrees(now, camDist) {
   const show = look === 'natural' && camDist < N * 0.5;
   treeGroup.visible = show;
   const u = naturalTerrainMat.uniforms;
-  if (!show) { u.uTreeR.value = 0; return; }
+  if (!show) {
+    u.uTreeR.value = 0;
+    if (shadowTrees.length) { shadowTrees = []; drawObjectShadows(); }
+    return;
+  }
   const k = N / 192, cx = controls.target.x + C, cy = controls.target.z + C;
   const R = Math.max(10 * k, camDist * 0.9);
   const moved = Math.hypot(cx - treeState.x, cy - treeState.y);
@@ -1258,6 +1465,7 @@ function updateTrees(now, camDist) {
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), p3 = new THREE.Vector3(), s3 = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
   const tint = new THREE.Color();
   const count = [0, 0];
+  shadowTrees = [];
   const x0 = Math.max(1, Math.floor(cx - R * 1.25)), x1 = Math.min(N - 2, Math.ceil(cx + R * 1.25));
   const y0 = Math.max(1, Math.floor(cy - R * 1.25)), y1 = Math.min(N - 2, Math.ceil(cy + R * 1.25));
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
@@ -1278,9 +1486,10 @@ function updateTrees(now, camDist) {
       s3.set(h * (0.85 + 0.3 * hash(i, j + 110)), h, h * (0.85 + 0.3 * hash(i, j + 130)));
       m4.compose(p3, q, s3);
       const mesh = treeMeshes[kind], c = count[kind]++;
+      shadowTrees.push([px, py, h, (kind ? 0.32 : 0.26) * h]);
       mesh.setMatrixAt(c, m4);
       const v = hash(i, j + 150);
-      if (kind === 0) tint.setHSL(0.37 + 0.04 * (v - 0.5), 0.42, 0.2 + 0.08 * hash(i, j + 170));
+      if (kind === 0) tint.setHSL(0.37 + 0.04 * (v - 0.5), 0.38, 0.27 + 0.08 * hash(i, j + 170));
       else tint.setHSL(0.27 + 0.07 * (v - 0.5), 0.48, 0.26 + 0.1 * hash(i, j + 170));
       mesh.setColorAt(c, tint);
     }
@@ -1290,6 +1499,7 @@ function updateTrees(now, camDist) {
     m.instanceMatrix.needsUpdate = true;
     m.instanceColor.needsUpdate = true;
   });
+  drawObjectShadows();
 }
 
 // ---- touches: what the player did, drawn so it can be seen ----
