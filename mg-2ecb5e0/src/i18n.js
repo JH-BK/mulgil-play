@@ -68,6 +68,12 @@ export function storyLine(lang, e) {
       case 'moved': return 'The water took its ground; it moved to drier land';
       case 'levee': return 'Built a levee along the river';
       case 'weir': return 'Dammed a stream for a pond';
+      case 'hall': return 'Built a meeting hall on the square';
+      case 'harbor': return 'Built a jetty; boats went out';
+      case 'mill': return 'Built a watermill on the stream';
+      case 'palisade': return 'Put up a palisade round the houses';
+      case 'granary': return 'Built a granary';
+      case 'tower': return 'Raised a tower: a small town now';
       case 'damBreak': return 'The dam burst';
       case 'joined': return `The people of ${e.nameEn} joined`;
       case 'merged': return `Joined ${e.nameEn}`;
@@ -87,6 +93,12 @@ export function storyLine(lang, e) {
     case 'moved': return '물에 잠겨 마른 땅으로 옮김';
     case 'levee': return '강가에 둑을 쌓음';
     case 'weir': return '개울을 막아 보를 만듦';
+    case 'hall': return '마당에 회관을 지음';
+    case 'harbor': return '부두를 놓고 배를 띄움';
+    case 'mill': return '개울에 물레방아를 세움';
+    case 'palisade': return '집들 둘레에 목책을 두름';
+    case 'granary': return '곳간을 지음';
+    case 'tower': return '탑을 올림: 작은 고을이 됨';
     case 'damBreak': return '보가 터짐';
     case 'joined': return `${e.name} 사람들이 합쳐 옴`;
     case 'merged': return `${e.name}에 합쳐짐`;

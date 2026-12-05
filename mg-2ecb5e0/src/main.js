@@ -458,14 +458,18 @@ const naturalWaterMat = new THREE.ShaderMaterial({
       float depthM = max(vDepth, 0.0) * 1500.0 / 42.0 * 192.0 / uN;
       depthM = max(depthM, (0.25 + 1.6 * rb.g) * smoothstep(0.3, 0.8, rb.a));
       float absorb = 1.0 - exp(-depthM / 1.2);
-      vec3 bed = vec3(0.47, 0.53, 0.46), shallowC = vec3(0.3, 0.55, 0.58), deepC = vec3(0.1, 0.3, 0.43);
-      vec3 col = mix(mix(bed, shallowC, smoothstep(0.0, 0.25, absorb)), deepC, smoothstep(0.3, 1.0, absorb));
+      // all water reads as water: a lighter blue where shallow, deepening to dark blue (no sandy
+      // bed showing through: flooded fields and shallow sea looked like wet land)
+      vec3 shallowC = vec3(0.24, 0.5, 0.63), deepC = vec3(0.1, 0.3, 0.45);
+      vec3 col = mix(shallowC, deepC, smoothstep(0.15, 1.0, absorb));
       float depth = absorb;
+      // a river in spate is brown with the mud it carries
+      col = mix(col, vec3(0.5, 0.43, 0.31), rb.b * 0.65 * smoothstep(0.3, 0.8, rb.a));
       // white water where it runs fast: streaks of foam along the flow
       col = mix(col, vec3(0.88, 0.93, 0.94), smoothstep(0.7, 0.9, st) * smoothstep(0.55, 0.9, fast) * run * 0.45);
       // under a cloud the water is a little darker and has no sun glint
       float shade = cloudShadow(vPos, uLight);
-      col *= 1.0 - 0.3 * shade;
+      col *= 1.0 - 0.2 * shade;
       float spec = pow(max(dot(reflect(-uLight, n), vView), 0.0), 80.0) * (1.0 - shade);
       float fres = pow(1.0 - max(dot(n, vView), 0.0), 4.0);
       col = mix(col, uSky * 0.95, fres * 0.5) + spec * mix(0.35, 0.15, run);
@@ -474,7 +478,7 @@ const naturalWaterMat = new THREE.ShaderMaterial({
       // meets the land; shallow water still lets the ground show through
       float ew = max(fwidth(vW), 0.004), er = max(fwidth(rb.a), 0.02);
       float aL = smoothstep(0.07 - ew, 0.07 + ew, vW), aR = smoothstep(0.5 - er, 0.5 + er, rb.a);
-      float a = max(aL, aR) * (0.62 + 0.36 * depth);
+      float a = max(aL, aR) * (0.86 + 0.12 * depth);   // mostly opaque: the land under the water does not show
       // the light rim only on the outer edge of lakes and ribbons together, not where one meets the other
       float rim = max((1.0 - smoothstep(0.07 + ew, 0.07 + ew * 3.0, vW)) * aL * (1.0 - aR), (1.0 - smoothstep(0.5 + er, 0.5 + er * 3.0, rb.a)) * aR * (1.0 - aL));
       col = mix(col, vec3(0.86, 0.93, 0.95), rim * 0.25);
@@ -508,17 +512,17 @@ function drawRivers(L) {
     let pts = [];
     let qmax = 0;
     for (let j = 0; j < n; j++) {
-      const q = Math.max(L[p + 3 + 3 * j], qmax);          // the flow does not shrink downstream
+      const q = Math.max(L[p + 3 + 4 * j], qmax);          // the flow does not shrink downstream
       qmax = Math.max(qmax, q);
-      pts.push([L[p + 1 + 3 * j], L[p + 2 + 3 * j], q]);
+      pts.push([L[p + 1 + 4 * j], L[p + 2 + 4 * j], q, L[p + 4 + 4 * j]]);
     }
-    p += 1 + 3 * n;
+    p += 1 + 4 * n;
     for (let it = 0; it < 2; it++) {
       const out = [pts[0]];
       for (let i = 0; i + 1 < pts.length; i++) {
         const a = pts[i], b = pts[i + 1];
-        out.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1], 0.75 * a[2] + 0.25 * b[2]],
-                 [0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1], 0.25 * a[2] + 0.75 * b[2]]);
+        out.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1], 0.75 * a[2] + 0.25 * b[2], 0.75 * a[3] + 0.25 * b[3]],
+                 [0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1], 0.25 * a[2] + 0.75 * b[2], 0.25 * a[3] + 0.75 * b[3]]);
       }
       out.push(pts[pts.length - 1]);
       pts = out;
@@ -529,17 +533,21 @@ function drawRivers(L) {
       // shows from where it carries a visible flow on, and since flow only grows downstream it
       // stays unbroken from there
       if (q < RIVER_SHOW) continue;
-      const w = Math.min(3, Math.max(0.4, 0.35 * Math.sqrt(q / 0.025))) * k;   // cells
-      const wb = Math.round(w * sc * 2) / 2, db = Math.round(Math.sqrt(Math.min(q, 0.5) / 0.5) * 8);
-      const key = wb * 100 + db;
+      // after rain a river runs higher and wider for a while, and brown with mud when it is in
+      // spate (the swell: its flow over the last weeks against its ten-year flow)
+      const swell = (pts[i][3] + pts[i + 1][3]) / 2;
+      const w = Math.min(3, Math.max(0.4, 0.35 * Math.sqrt(q / 0.025))) * k * Math.min(2, Math.max(0.75, swell));   // cells
+      const wb = Math.round(w * sc * 2) / 2, db = Math.round(Math.sqrt(Math.min(q * swell, 0.5) / 0.5) * 8);
+      const tb = Math.round(Math.min(1, Math.max(0, (swell - 1.3) / 0.9)) * 4);
+      const key = wb * 1000 + db * 10 + tb;
       let gr = groups.get(key);
-      if (!gr) groups.set(key, gr = { w: wb, d: db, seg: [] });
+      if (!gr) groups.set(key, gr = { w: wb, d: db, t: tb, seg: [] });
       gr.seg.push(pts[i][0] * sc, pts[i][1] * sc, pts[i + 1][0] * sc, pts[i + 1][1] * sc);
     }
   }
   for (const gr of [...groups.values()].sort((a, b) => a.w - b.w)) {
     g.lineWidth = Math.max(1, gr.w);
-    g.strokeStyle = `rgb(255,${Math.round(gr.d * 255 / 8)},0)`;
+    g.strokeStyle = `rgb(255,${Math.round(gr.d * 255 / 8)},${Math.round(gr.t * 255 / 4)})`;
     g.beginPath();
     for (let i = 0; i < gr.seg.length; i += 4) { g.moveTo(gr.seg[i], gr.seg[i + 1]); g.lineTo(gr.seg[i + 2], gr.seg[i + 3]); }
     g.stroke();
@@ -568,6 +576,8 @@ if (RIVER_LINES) {
 // 512 x 512 raster of the map, standing water left out): how many separate pieces, how many tiny
 // ones, how many pixels, and the share of pixels that changed since the last call.
 if (params.has('debug')) {
+  window.__villages = () => villageList.map((v) => v.slice());
+  window.__roofs = () => [...houseCache.values()].map((c) => c.homes.slice(0, 4).map((h) => [h.region, h.style, h.kind || '']));
   let prev = null;
   window.__water = () => {
     const R = 512, mask = new Uint8Array(R * R), lake = tex.lake.image.data, vis = tex.vis.image.data;
@@ -627,6 +637,38 @@ const slab = new THREE.Mesh(new THREE.BoxGeometry(N - 1, 6, N - 1),
   new THREE.MeshBasicMaterial({ color: 0x0a1a3a }));
 slab.position.y = -3.05;
 scene.add(slab);
+// The map's sides, as a cut through a model: from the ground (or the sea's surface, where the
+// edge is sea) down to the base, earth below the ground and water from the sea's surface down
+// to its floor. Built again when the ground changes. The base sits just under the lowest ground.
+const skirtGeo = new THREE.BufferGeometry();
+const skirt = new THREE.Mesh(skirtGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+skirt.frustumCulled = false;
+scene.add(skirt);
+function buildSkirt(H) {
+  let lo = 0;
+  for (let i = 0; i < H.length; i++) if (H[i] < lo) lo = H[i];
+  const bottom = lo - 0.3;
+  slab.position.y = bottom - 3;
+  const pos = [], col = [];
+  const earth = [0.45, 0.37, 0.29], deep = [0.12, 0.27, 0.38];
+  const quad = (ax, ay, az, bx, by, bz, top0, top1, bot0, bot1, c) => {
+    pos.push(ax, top0, az, bx, top1, bz, bx, bot1, bz, ax, top0, az, bx, bot1, bz, ax, bot0, az);
+    for (let i = 0; i < 6; i++) col.push(...c);
+  };
+  const sides = [[0, 0, 1, 0], [N - 1, 0, 0, 1], [N - 1, N - 1, -1, 0], [0, N - 1, 0, -1]];
+  for (const [x0, y0, dx, dy] of sides) {
+    for (let t = 0; t < N - 1; t++) {
+      const ax = x0 + dx * t, ay = y0 + dy * t, bx = ax + dx, by = ay + dy;
+      const ha = H[ay * N + ax], hb = H[by * N + bx];
+      const wa = Math.max(ha, 0), wb = Math.max(hb, 0);
+      if (ha < 0 || hb < 0) quad(ax - C, ay, ay - C, bx - C, by, by - C, wa, wb, ha, hb, deep);   // sea, surface to floor
+      quad(ax - C, ay, ay - C, bx - C, by, by - C, ha, hb, bottom, bottom, earth);
+    }
+  }
+  skirtGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  skirtGeo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  skirtGeo.computeVertexNormals();
+}
 
 const springGroup = new THREE.Group();
 scene.add(springGroup);
@@ -915,7 +957,7 @@ function readWeather(cs) {
     // towering cumulus appears right there, already grown
     if (!o && p >= 3.9 && Math.abs(r - 14 * k) < 1e-6 && weather.started) {
       const c = newCloud(false);
-      Object.assign(c, { kind: 2, R: 13 * k, H: 13 * k * 1.4, rain: 1, x: x - (N - 1) / 2, z: y - (N - 1) / 2, age: 12, life: 80, speed: N / 140 * 0.6 });
+      Object.assign(c, { kind: 2, R: 13 * k, H: 13 * k * 1.4, rain: 1, tool: true, x: x - (N - 1) / 2, z: y - (N - 1) / 2, age: 12, life: 80, speed: N / 140 * 0.6 });
       weather.list.push(c);
     }
     if (o && Math.abs(x - o[0]) + Math.abs(y - o[1]) < 20 * k) { sx += x - o[0]; sy += y - o[1]; }
@@ -924,6 +966,7 @@ function readWeather(cs) {
     if (p > 1.6) storm = 1;
   }
   weather.prev = next;
+  weather.model = cs;
   if (Math.hypot(sx, sy) > 1e-6) {
     weather.wind.lerp(new THREE.Vector2(sx, sy).normalize(), 0.2).normalize();
     cloudVolumeMat.uniforms.uWind.value.copy(weather.wind);
@@ -947,9 +990,10 @@ function newCloud(anywhere) {
   const w = weather.wind, side = (wrand() - 0.5) * N * 1.3;
   // upwind, just off the map, or (at the start) anywhere along the way across
   const back = anywhere ? (wrand() - 0.5) * N : -(N * 0.5 + R * K.w);
-  // which clouds rain: a cumulonimbus always, a towering cumulus now and then (more often in
-  // wet spells), now and then a stratocumulus a little
-  const rain = kind === 3 ? 1 : kind === 2 ? (wrand() < 0.2 + 0.6 * weather.wet ? 0.7 : 0) : kind === 1 ? (wrand() < 0.3 * weather.wet ? 0.35 : 0) : 0;
+  // how hard a cloud of this kind rains where the model has rain falling (stepWeather): a
+  // cumulonimbus hardest, a towering cumulus well, a stratocumulus a little, fair-weather heaps
+  // and cirrus not at all
+  const rain = [0, 0.4, 0.8, 1, 0][kind];
   return {
     kind, R, H, rain, seed: wrand(), age: anywhere ? 30 + wrand() * 60 : 0, life: 90 + wrand() * 120,
     x: w.x * back - w.y * side, z: w.y * back + w.x * side,
@@ -965,6 +1009,18 @@ function stepWeather(dt) {
   if (L.length < Math.min(target, MAX_CLOUDS) && weather.spawnIn <= 0) { L.push(newCloud(false)); weather.spawnIn = 2 + wrand() * 4; }
   const w = weather.wind;
   for (const c of L) { c.x += w.x * c.speed * dt; c.z += w.y * c.speed * dt; c.age += dt; }
+  // Rain shows only where the model has rain falling just now (its rain systems cross the map in
+  // seconds; a cloud's shaft comes and goes with them, eased over about a second), so the shafts
+  // seen and the rivers rising after them go together. The player's rain always falls.
+  const M = weather.model || [];
+  for (const c of L) {
+    let here = c.tool ? 1 : 0;
+    for (const [mx, my, mr, mp] of M) {
+      const d2 = (mx - half - c.x) ** 2 + (my - half - c.z) ** 2;
+      if (d2 < mr * mr) here += Math.min(mp, 2) * (1 - d2 / (mr * mr));
+    }
+    c.wetNow = (c.wetNow || 0) + (Math.min(1, here) - (c.wetNow || 0)) * Math.min(1, dt * 1.5);
+  }
   // gone once it has dissolved or blown past the far side
   weather.list = L.filter((c) => c.age < c.life && (c.x * w.x + c.z * w.y) < N * 0.5 + c.R * KIND[c.kind].w);
   if (weather.list.length > MAX_CLOUDS) weather.list.length = MAX_CLOUDS;
@@ -993,7 +1049,7 @@ function stepWeather(dt) {
     // rain from a grown cloud (not while it forms or dissolves); under a cumulonimbus only below
     // its column, not its anvil
     if (c.rain > 0) {
-      const strength = c.rain * Math.max(0, Math.min(1, (amount - 0.5) / 0.4)) * Math.min(1, grow * 3) * near;
+      const strength = c.rain * Math.min(1, (c.wetNow || 0) * 1.6) * Math.max(0, Math.min(1, (amount - 0.5) / 0.4)) * Math.min(1, grow * 3) * near;
       if (strength > 0.01 && nRain < MAX_CLOUDS) {
         rainA.setXYZW(nRain, c.x, c.base + 0.5 * k, c.z, R * (c.kind === 3 ? 0.8 : c.kind === 1 ? 0.75 : 0.7));
         rainB.setXYZW(nRain, c.base + 0.5 * k, c.seed, strength, 0);
@@ -1027,7 +1083,8 @@ function paintCloudShadows(blobs) {
       const rr = kind === 1 ? R * (0.12 + 0.12 * rnd()) : R * (k ? 0.35 + 0.25 * rnd() : 0.6);
       const px = (x + Math.cos(a) * d + N) * sc, pz = (z + Math.sin(a) * d + N) * sc;
       const gr = g.createRadialGradient(px, pz, 0, px, pz, rr * sc);
-      gr.addColorStop(0, 'rgba(0,0,0,1)'); gr.addColorStop(0.6, 'rgba(0,0,0,0.9)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      // soft all the way out: a hard rim drew each small cloud's shadow as a disc
+      gr.addColorStop(0, 'rgba(0,0,0,0.85)'); gr.addColorStop(0.45, 'rgba(0,0,0,0.6)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = gr;
       g.fillRect(px - rr * sc, pz - rr * sc, 2 * rr * sc, 2 * rr * sc);
     }
@@ -1360,7 +1417,7 @@ function baseOf(home) {
 // are drawn as tracks with the roads (as far as houses stand along them).
 const houseCache = new Map(); // village id -> { x, y, plan, homes, seen }
 let villageStreets = [];      // polylines (cells) of the streets and lanes in use, drawn with the roads
-function villagePlan(id, x, y) {
+function villagePlan(id, x, y, region) {
   const k = N / 192, hs = 0.6 * k;
   const [gx, gz] = slopeAt(x, y);
   const gl = Math.hypot(gx, gz);
@@ -1389,7 +1446,10 @@ function villagePlan(id, x, y) {
     return pts;
   };
   const along = [-up[1], up[0]];
-  const a = walk(along, true, 16 * k), b = walk([-along[0], -along[1]], true, 16 * k);
+  // the street's reach by region: upland villages huddle (short street, more rows), lowland ones
+  // stretch along a long street
+  const reach = [18, 12, 8, 16][region] * k;
+  const a = walk(along, true, reach), b = walk([-along[0], -along[1]], true, reach);
   const street = [...b.reverse(), [cx, cy, along[0], along[1]], ...a];
   const lane = walk([-up[0], -up[1]], false, 8 * k);
   // house spots: both sides of the street and the lane, one row and then a second behind
@@ -1397,10 +1457,10 @@ function villagePlan(id, x, y) {
   const spot = (pts, i0, kind) => {
     for (let i = 0; i < pts.length; i++) {
       const [px, py, tx, ty] = pts[i], along = Math.abs(i - i0) * 0.5 * k;
-      for (const side of [-1, 1]) for (const row of [1, 2]) {
-        const off = (row === 1 ? 0.95 : 2.2) * hs;
+      for (const side of [-1, 1]) for (const row of (region === 2 ? [1, 2, 3] : [1, 2])) {
+        const off = [0, 0.95, 2.2, 3.45][row] * hs;
         const hx = px - ty * side * off, hy = py + tx * side * off;
-        const pri = along * (kind === 'lane' ? 1.3 : 1) + (row === 2 ? 3.5 * k : 0) + (kind === 'lane' ? 1.5 * k : 0) + hash(id, slots.length + 50) * 0.4 * k;
+        const pri = along * (kind === 'lane' ? 1.3 : 1) + (row - 1) * (region === 2 ? 1.5 : 3.5) * k + (kind === 'lane' ? 1.5 * k : 0) + hash(id, slots.length + 50) * 0.4 * k;
         slots.push({ x: hx, y: hy, a: Math.atan2(ty, tx), pri, kind, along, row });
       }
     }
@@ -1413,15 +1473,19 @@ function villagePlan(id, x, y) {
     slots.push({ x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r, a: Math.atan2(up[1], up[0]) + Math.PI / 2 + (hash(id, 340 + t) - 0.5) * 0.6, pri: -10 + t, kind: 'farm', along: r, row: 0 });
   }
   slots.sort((p, q) => p.pri - q.pri);
-  const hall = { x: cx + up[0] * 1.25 * k, y: cy + up[1] * 1.25 * k, a: Math.atan2(along[1], along[0]), kind: 'hall' };
-  return { cx, cy, up, street, streetMid: b.length, lane, slots, hall, hs };
+  const hall = { x: cx + up[0] * 1.25 * k, y: cy + up[1] * 1.25 * k, a: Math.atan2(along[1], along[0]) };
+  // the tower across the square from the hall; the granary toward the fields, down the lane
+  const tower = { x: cx - up[0] * 1.15 * k + along[0] * 0.6 * k, y: cy - up[1] * 1.15 * k + along[1] * 0.6 * k, a: Math.atan2(along[1], along[0]) };
+  const gp = lane[Math.min(lane.length - 1, Math.round(3 * k / (0.5 * k)))] || [cx - up[0] * 2.5 * k, cy - up[1] * 2.5 * k, -up[0], -up[1]];
+  const granary = { x: gp[0] - gp[3] * 1.3 * hs, y: gp[1] + gp[2] * 1.3 * hs, a: Math.atan2(gp[3], gp[2]) };   // beside the lane, along it
+  return { cx, cy, up, street, streetMid: b.length, lane, slots, hall, tower, granary, hs };
 }
-function layoutVillage(id, x, y, pop, out) {
+function layoutVillage(id, x, y, pop, out, region = 0, works = 0) {
   let c = houseCache.get(id);
-  if (!c || c.x !== x || c.y !== y) { c = { x, y, plan: villagePlan(id, x, y), homes: [] }; houseCache.set(id, c); }
+  if (!c || c.x !== x || c.y !== y) { c = { x, y, plan: villagePlan(id, x, y, region), homes: [] }; houseCache.set(id, c); }
   c.seen = true;
   const P = c.plan, k = N / 192, hs = P.hs;
-  const hamlet = pop < 25, square = pop >= 60;
+  const hamlet = pop < 25, square = !!(works & 1);
   const n = Math.max(2, Math.min(70, Math.round(pop / 5)));
   const wetAt = (px, py) => waterSeen[Math.round(py) * N + Math.round(px)] > 0.07;
   const ground = (px, py) => px > 2 && py > 2 && px < N - 3 && py < N - 3 && !wetAt(px, py) && rockyAt(px, py) <= 0.03 &&
@@ -1430,14 +1494,19 @@ function layoutVillage(id, x, y, pop, out) {
   // two years or so); a passing flood or a wavering stream edge no longer takes it
   for (const h of c.homes) h.wet = wetAt(h.x, h.y) ? (h.wet || 0) + 1 : 0;
   c.homes = c.homes.filter((h) => h.wet < 3);
-  while (c.homes.filter((h) => !h.hall).length > n) c.homes.splice(c.homes.findLastIndex((h) => !h.hall), 1);
-  // the square and its hall, once the village is big enough (houses in the square's way stay)
-  if (square && !c.homes.some((h) => h.hall) && ground(P.hall.x, P.hall.y)) {
-    c.homes.unshift({ x: P.hall.x, y: P.hall.y, a: P.hall.a, s: hs * 1.7, id, j: 9999, hall: true });
-  }
+  while (c.homes.filter((h) => !h.big).length > n) c.homes.splice(c.homes.findLastIndex((h) => !h.big), 1);
+  // the works the village has built (the core decides when): the hall on the square, a tower
+  // across it, a long granary down toward the fields (houses already in their way stay)
+  const big = (kind, at, sx, sy, sz, j) => {
+    if (c.homes.some((h) => h.kind === kind)) return;
+    if (ground(at.x, at.y)) c.homes.unshift({ x: at.x, y: at.y, a: at.a, s: hs, sx, sy, sz, id, j, big: true, kind, hall: kind === 'hall' });
+  };
+  if (works & 1) big('hall', P.hall, 1.7, 1.25, 1.7, 9999);
+  if (works & 32) big('tower', P.tower, 0.7, 3.2, 0.7, 9998);
+  if (works & 16) big('granary', P.granary, 2.4, 0.95, 1.2, 9997);
   const taken = new Set(c.homes.map((h) => h.slot));
-  const free = (sl) => ground(sl.x, sl.y) && !c.homes.some((o) => Math.hypot(o.x - sl.x, o.y - sl.y) < (o.hall ? 1.6 : 1.05) * hs);
-  for (let si = 0; si < P.slots.length && c.homes.filter((h) => !h.hall).length < n; si++) {
+  const free = (sl) => ground(sl.x, sl.y) && !c.homes.some((o) => Math.hypot(o.x - sl.x, o.y - sl.y) < (o.big ? 1.1 * Math.max(o.sx, o.sz) : 1.05) * hs);
+  for (let si = 0; si < P.slots.length && c.homes.filter((h) => !h.big).length < n; si++) {
     const sl = P.slots[si];
     if (taken.has(si)) continue;
     if (hamlet ? sl.kind !== 'farm' : sl.kind === 'farm') continue;          // a hamlet's farmsteads; then the street
@@ -1446,7 +1515,7 @@ function layoutVillage(id, x, y, pop, out) {
     c.homes.push({ x: sl.x, y: sl.y, a: sl.a + (hash(id, si + 700) - 0.5) * 0.15, s: hs * (0.85 + hash(id, si + 800) * 0.35), id, j: si, slot: si });
     taken.add(si);
   }
-  for (const h of c.homes) out.push(h);
+  for (const h of c.homes) { h.region = region; out.push(h); }
   // the street and lane, as far out as houses stand along them
   let reachS = 0, reachL = 0;
   for (const h of c.homes) {
@@ -1463,14 +1532,19 @@ function layoutVillage(id, x, y, pop, out) {
 }
 // a village mostly has one roof style (clay tiles about 45%, shingles 35%, slate 20%), with a few others
 // mixed in; the far-away roof dots use the same colour as the house
+// Each region builds with what is to hand (the village's region, judged by the core where it was
+// founded): lowland clay tiles, forest wooden shingles, upland slate, coast slate with a grey-blue
+// cast; a few houses differ.
+const REGION_ROOF = [0, 2, 1, 1];
 function roofColour(home, out) {
   const v = hash(home.id, home.j + 900);
-  if (home.hall) { home.style = 1; return out.setRGB(0.33, 0.35, 0.4); }   // the hall: a dark slate roof
+  if (home.big) { home.style = 1; return out.setRGB(0.33, 0.35, 0.4); }   // hall, tower, granary: dark slate
   const pickStyle = (r) => (r < 0.45 ? 0 : r < 0.8 ? 2 : 1);
-  const style = hash(home.id, 31) < 0.8 ? pickStyle(hash(home.id, 32)) : pickStyle(v);
+  const style = home.region !== undefined ? REGION_ROOF[home.region] : hash(home.id, 31) < 0.8 ? pickStyle(hash(home.id, 32)) : pickStyle(v);
   const st = hash(home.id, home.j + 950) < 0.85 ? style : (style + 1) % 3;
   home.style = st;
   const [r, g, b] = ROOF_STYLES[st];
+  if (home.region === 3 && st === 1) return out.setRGB(0.33 * (0.9 + v * 0.2), 0.48 * (0.9 + v * 0.2), 0.62 * (0.9 + v * 0.2));   // the coast's painted blue, apart from the upland's dark slate
   return out.setRGB(r * (0.9 + v * 0.2), g * (0.9 + v * 0.2), b * (0.9 + v * 0.2));
 }
 
@@ -1513,13 +1587,19 @@ function drawVillages(list) {
   // houses (the natural look draws them up close; the dots below stand in for them from afar)
   const homes = [];
   villageStreets = [];
-  for (const [id, x, y, pop, ruin] of list) {
+  const features = [];
+  for (const [id, x, y, pop, ruin, region, works, seaAt, millAt] of list) {
     if (ruin) {
       houseCache.delete(id);
       for (let j = 0; j < 3; j++) homes.push({ x: x + (hash(id, j) - 0.5) * 2 * k, y: y + (hash(id, j + 9) - 0.5) * 2 * k,
         a: hash(id, j + 3) * 3, s: 0.7 * k, id, j, ruin: true });
-    } else layoutVillage(id, x, y, pop, homes);
+    } else {
+      const from = homes.length, sFrom = villageStreets.length;
+      layoutVillage(id, x, y, pop, homes, region || 0, works || 0);
+      features.push({ id, x, y, pop, region, works: works || 0, seaAt, millAt, homes: homes.slice(from), streets: villageStreets.slice(sFrom) });
+    }
   }
+  drawVillageWorks(features, homes);
   for (const [id, hc] of houseCache) { if (!hc.seen) houseCache.delete(id); else hc.seen = false; }
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
   const p3 = new THREE.Vector3(), s3 = new THREE.Vector3(), wall = new THREE.Color(), roofC = new THREE.Color();
@@ -1537,7 +1617,7 @@ function drawVillages(list) {
     const base = baseOf(home);
     q.setFromAxisAngle(up, -home.a);
     p3.set(home.x - C, base - 0.03 * home.s, home.y - C);
-    s3.set(home.s, home.ruin ? home.s * 0.6 : home.s, home.s);
+    s3.set(home.s * (home.sx || 1), home.ruin ? home.s * 0.6 : home.s * (home.sy || 1), home.s * (home.sz || 1));
     m4.compose(p3, q, s3);
     bodies.setMatrixAt(h, m4);
     if (home.ruin) { s3.set(0, 0, 0); m4.compose(p3, q, s3); }
@@ -1545,11 +1625,15 @@ function drawVillages(list) {
     const v = hash(home.id, home.j + 900);
     if (home.ruin) wall.setRGB(0.55, 0.53, 0.5);
     else {
-      // walls: white or cream render, pale ochre, or grey stone, mostly one kind to a village
-      const kindW = hash(home.id, 33) < 0.75 ? hash(home.id, 34) : hash(home.id, home.j + 960);
-      if (kindW < 0.5) wall.setRGB(0.93 - v * 0.06, 0.91 - v * 0.06, 0.86 - v * 0.05);
-      else if (kindW < 0.75) wall.setRGB(0.88 - v * 0.05, 0.8 - v * 0.05, 0.64 - v * 0.05);
-      else wall.setRGB(0.66 - v * 0.06, 0.65 - v * 0.06, 0.62 - v * 0.05);
+      // walls by region: lowland cream render or pale ochre, forest timber, upland grey stone,
+      // coast whitewash; a few houses differ
+      const odd = hash(home.id, home.j + 970) < 0.12;
+      const rg = home.region === undefined ? 0 : odd ? (home.region + 1) % 4 : home.region;
+      if (rg === 1) wall.setRGB(0.56 - v * 0.06, 0.42 - v * 0.05, 0.3 - v * 0.04);
+      else if (rg === 2) wall.setRGB(0.64 - v * 0.06, 0.63 - v * 0.06, 0.6 - v * 0.05);
+      else if (rg === 3) wall.setRGB(0.96 - v * 0.03, 0.96 - v * 0.03, 0.94 - v * 0.03);
+      else if (v < 0.6) wall.setRGB(0.93 - v * 0.06, 0.9 - v * 0.06, 0.82 - v * 0.05);
+      else wall.setRGB(0.88 - v * 0.05, 0.8 - v * 0.05, 0.64 - v * 0.05);
     }
     bodies.setColorAt(h, wall);
     if (home.ruin) roofC.setRGB(0.55, 0.52, 0.48); else roofColour(home, roofC);
@@ -1585,6 +1669,106 @@ function drawVillages(list) {
   drawFields(list.filter((v) => !v[4]));
   // roads: each living village to its nearest living neighbour within reach (see buildRoads)
   buildRoads(list.filter((v) => !v[4]));
+}
+
+// ---- a village's works on the map: harbor, watermill, palisade ----
+// A harbor is a plank jetty from the shore out over the sea toward the cell the core found, with a
+// few boats tied along it (more as the village grows). A watermill is a small house on the bank
+// of the stream the core chose, its wheel in the water. A palisade is a ring of posts round the
+// houses (their outline, a little out), open where the streets pass through.
+const boatGeo = (() => {
+  const g = new THREE.BoxGeometry(1, 0.16, 0.34, 6, 1, 1).translate(0, 0.08, 0);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { const t = Math.min(1, Math.abs(p.getX(i)) / 0.5); p.setZ(i, p.getZ(i) * (1 - 0.8 * t * t)); }
+  g.computeVertexNormals();
+  return g;
+})();
+const piers = new THREE.InstancedMesh(bridgeGeo, objectMaterial(3), 60);
+const boats = new THREE.InstancedMesh(boatGeo, objectMaterial(3), 240);
+const wheels = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.5, 0.5, 0.16, 16).rotateX(Math.PI / 2), objectMaterial(3), 60);
+const posts = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), objectMaterial(3), 6000);
+const rails = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), objectMaterial(3), 6000);
+for (const m of [piers, boats, wheels, posts, rails]) { m.count = 0; m.frustumCulled = false; houseGroup.add(m); }
+function convexHull(pts) {
+  const p = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (p.length < 3) return p;
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], hi = [];
+  for (const q of p) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (const q of p.reverse()) { while (hi.length >= 2 && cross(hi[hi.length - 2], hi[hi.length - 1], q) <= 0) hi.pop(); hi.push(q); }
+  return lo.slice(0, -1).concat(hi.slice(0, -1));
+}
+function drawVillageWorks(features, homes) {
+  const k = N / 192, c = (N - 1) / 2, hs = 0.6 * k;
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), yAx = new THREE.Vector3(0, 1, 0), p3 = new THREE.Vector3(), s3 = new THREE.Vector3();
+  const idx = (x, y) => Math.min(N - 1, Math.max(0, Math.round(y))) * N + Math.min(N - 1, Math.max(0, Math.round(x)));
+  const dep = tex.dep.image.data;
+  const level = (x, y) => { const i = idx(x, y); return Math.max(groundH[i] + dep[i], surfaceAt(x, y)[0]); };
+  const put = (mesh, x, y, h, ang, sx, sy, sz) => {
+    if (mesh.count >= mesh.instanceMatrix.count) return;
+    q.setFromAxisAngle(yAx, -ang); p3.set(x - c, h, y - c); s3.set(sx, sy, sz);
+    m4.compose(p3, q, s3); mesh.setMatrixAt(mesh.count++, m4);
+  };
+  for (const m of [piers, boats, wheels, posts, rails]) m.count = 0;
+  for (const f of features) {
+    // harbor
+    if (f.works & 2 && f.seaAt >= 0) {
+      const sx = f.seaAt % N, sy = Math.floor(f.seaAt / N);
+      let dx = sx - f.x, dy = sy - f.y; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+      let px = f.x, py = f.y, shore = null;
+      for (let t = 0; t < 80; t++) {
+        if (waterSeen[idx(px, py)] > 0.3) break;
+        shore = [px, py]; px += dx * 0.25 * k; py += dy * 0.25 * k;
+      }
+      if (shore) {
+        const L = 2.6 * k, ang = Math.atan2(dy, dx), top = level(shore[0] + dx * L, shore[1] + dy * L) + 0.07 * k;
+        put(piers, shore[0] + dx * L / 2, shore[1] + dy * L / 2, top, ang, L, 0.35 * k, 0.28 * k);
+        const nb = Math.min(6, 1 + Math.floor(f.pop / 35));
+        for (let b = 0; b < nb; b++) {
+          const along = 0.7 * k + Math.floor(b / 2) * 0.55 * k, side = b % 2 ? 1 : -1;
+          const bx = shore[0] + dx * along - dy * side * 0.3 * k, by = shore[1] + dy * along + dx * side * 0.3 * k;
+          put(boats, bx, by, level(bx, by) - 0.02 * k, ang + (hash(f.id, b + 60) - 0.5) * 0.3, 0.45 * k, 0.4 * k, 0.4 * k);
+        }
+      }
+    }
+    // watermill
+    if (f.works & 4 && f.millAt >= 0) {
+      const mx = f.millAt % N, my = Math.floor(f.millAt / N);
+      let dx = f.x - mx, dy = f.y - my; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+      const hx = mx + dx * 0.95 * k, hy = my + dy * 0.95 * k;
+      homes.push({ x: hx, y: hy, a: Math.atan2(dy, dx) + Math.PI / 2, s: hs * 1.1, id: f.id, j: 9995, region: f.region, kind: 'mill' });
+      const wx = mx + dx * 0.4 * k, wy = my + dy * 0.4 * k;
+      put(wheels, wx, wy, level(wx, wy) + 0.15 * k, -Math.atan2(dx, dy), 0.4 * k, 0.4 * k, 0.4 * k);
+    }
+    // palisade
+    if (f.works & 8 && f.homes.length >= 3) {
+      const hull = convexHull(f.homes.map((h) => [h.x, h.y]));
+      let mx = 0, my = 0; for (const [x, y] of hull) { mx += x; my += y; } mx /= hull.length; my /= hull.length;
+      const ring = hull.map(([x, y]) => { const d = Math.hypot(x - mx, y - my) || 1; return [x + (x - mx) / d * 0.9 * k, y + (y - my) / d * 0.9 * k]; });
+      const gate = (x, y) => f.streets.some((st) => st.some(([sx, sy]) => Math.hypot(sx - x, sy - y) < 0.45 * k));
+      // a fence about 5 m high at the houses' scale (they are drawn about twice life size): posts
+      // every 0.3 cells, two rails between them
+      const H = 0.15 * k;
+      for (let r = 0; r < ring.length; r++) {
+        const [x0, y0] = ring[r], [x1, y1] = ring[(r + 1) % ring.length];
+        const len = Math.hypot(x1 - x0, y1 - y0), steps = Math.max(1, Math.round(len / (0.3 * k)));
+        const ang = Math.atan2(y1 - y0, x1 - x0);
+        for (let t = 0; t < steps; t++) {
+          const x = x0 + (x1 - x0) * t / steps, y = y0 + (y1 - y0) * t / steps;
+          const xn = x0 + (x1 - x0) * (t + 1) / steps, yn = y0 + (y1 - y0) * (t + 1) / steps;
+          const ok = (px, py) => !gate(px, py) && waterSeen[idx(px, py)] <= 0.07;
+          if (!ok(x, y)) continue;
+          const g0 = surfaceAt(x, y)[0];
+          put(posts, x, y, g0 - 0.02 * k, ang, 0.035 * k, H * (0.95 + hash(f.id, t + r * 17) * 0.15), 0.035 * k);
+          if (ok(xn, yn)) {
+            const gm = (g0 + surfaceAt(xn, yn)[0]) / 2, seg = Math.hypot(xn - x, yn - y);
+            for (const h of [0.35, 0.75]) put(rails, (x + xn) / 2, (y + yn) / 2, gm + H * h, ang, seg, 0.02 * k, 0.018 * k);
+          }
+        }
+      }
+    }
+  }
+  for (const m of [piers, boats, wheels, posts, rails]) m.instanceMatrix.needsUpdate = true;
 }
 
 // ---- roads and bridges ----
@@ -1813,6 +1997,7 @@ let springsKey = '';
 
 function useTerrain(t) {
   groundH = t.H; groundD = t.D; groundSafe = t.safe;
+  buildSkirt(t.H);
   setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T); setGrid(tex.works, t.works);
 }
 
@@ -1822,6 +2007,7 @@ function useSnapshot(m) {
   if (RIVER_LINES && look === 'natural' && (riverTick++ % 4 === 0 || riverFirst)) {
     const r0 = performance.now();
     drawRivers(b.lines);
+    if (params.has('debug')) window.__lines = b.lines;
     if (perf) { perf.river = (perf.river || 0) + performance.now() - r0; perf.rivers = (perf.rivers || 0) + 1; }
   }
   if (m.terrain) useTerrain(m.terrain);
@@ -1831,7 +2017,8 @@ function useSnapshot(m) {
   villageList = m.villages;
   // ?pick opens the story of the largest village once there is one (for screenshots)
   if (params.has('pick') && !picked && !storyKey && villageList.length) {
-    const big = villageList.filter((v) => !v[4]).sort((a, b) => b[3] - a[3])[0];
+    const want = +params.get('pick');   // ?pick=3: that village (by id); ?pick alone: the largest
+    const big = want ? villageList.find((v) => v[0] === want && !v[4]) : villageList.filter((v) => !v[4]).sort((a, b) => b[3] - a[3])[0];
     if (big) {
       picked = big[0]; worker.postMessage({ type: 'select', id: picked });
       // with ?zoom as well, look at that village (for close-up screenshots)
@@ -2171,7 +2358,8 @@ let frame = 0;
 let lastNow = 0, computing = false;
 renderer.setAnimationLoop((now) => {
   const t0 = performance.now();
-  if (look === 'natural') stepWeather(Math.min(0.1, lastNow ? (now - lastNow) / 1000 : 0));
+  // the weather keeps pace with the game: three times as fast when it runs faster
+  if (look === 'natural') stepWeather(Math.min(0.1, lastNow ? (now - lastNow) / 1000 : 0) * (ui.fast.classList.contains('on') ? 3 : 1));
   lastNow = now;
   if (pending) { const m = pending; pending = null; useSnapshot(m); }
   const t1 = performance.now();
