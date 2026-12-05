@@ -282,12 +282,12 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
     ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
     uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N },
     tObjShadow: { value: null }, tRoad: { value: null }, ...cloudUniforms, uDry: { value: 0 },
-    tBank: { value: null },
+    tBank: { value: null }, tLevee: { value: null },
   },
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + CLOUD_FN + `
     uniform float uMaxH, uSnow, uScale, uN, uC, uDry; uniform vec3 uLight, uSky; uniform vec2 uFog;
-    uniform sampler2D tObjShadow, tRoad, tH, tRiver, tBank;
+    uniform sampler2D tObjShadow, tRoad, tH, tRiver, tBank, tLevee;
     // the slope of the ground (uphill, rise per cell) at a world point, over four cells
     float hAt(vec2 g) { return texelFetch(tH, ivec2(clamp(g, vec2(0.0), vec2(uN - 1.0))), 0).r; }
     vec2 fieldSlope(vec2 xz) {
@@ -389,12 +389,25 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       // works built by villages: an earth levee (1) is a pale grassy bank, a weir (2) grey stone
       float lev = smoothstep(0.3, 0.8, vWorks) * (1.0 - smoothstep(1.2, 1.6, vWorks));
       float dam = smoothstep(1.3, 1.8, vWorks);
-      col = mix(col, vec3(0.70, 0.72, 0.50), lev * 0.75);
+      // a levee: an earth bank with a pale trodden crest, its sides lit or shaded by the sun (the
+      // band painted along its cells gives the slope; the raised ground alone was hard to see)
+      vec2 luv = (vXZ + uC) / (uN - 1.0);
+      // (coverage is in alpha: a canvas keeps the full red in every pixel a blurred stroke touches)
+      float lv = texture2D(tLevee, luv).a;
+      if (lv > 0.02) {
+        float lo = 0.35 / (uN - 1.0);
+        vec2 lg = vec2(texture2D(tLevee, luv + vec2(lo, 0.0)).a - texture2D(tLevee, luv - vec2(lo, 0.0)).a,
+                       texture2D(tLevee, luv + vec2(0.0, lo)).a - texture2D(tLevee, luv - vec2(0.0, lo)).a);
+        float sun = dot(-lg / (length(lg) + 1e-4), normalize(uLight.xz + 1e-4)) * min(1.0, length(lg) * 4.0);
+        vec3 flank = vec3(0.45, 0.56, 0.3) * (0.82 + 0.3 * sun) * (0.9 + 0.2 * vnoise(vXZ * uScale * 40.0));
+        vec3 crest = vec3(0.82, 0.76, 0.58) * (0.9 + 0.2 * vnoise(vXZ * uScale * 70.0));
+        col = mix(col, mix(flank, crest, smoothstep(0.72, 0.9, lv)), smoothstep(0.08, 0.3, lv));
+      }
       col = mix(col, vec3(0.62, 0.61, 0.58), dam * 0.9);
       // banks a village keeps: a rim of stone (upland, coast) or of wattle and willow stakes along
       // the river's edge, just outside the ribbon
       vec4 bk = texture2D(tBank, (vXZ + uC) / (uN - 1.0));
-      float gd = max(bk.r, bk.g);
+      float gd = bk.a;   // coverage (the colour says which kind)
       if (gd > 0.02) {
         // the rim: just outside the ribbon's edge (within about a quarter of a cell of it); the
         // band painted on the bank picture only says along which reaches
@@ -535,6 +548,40 @@ bankTex.flipY = false;
 bankTex.generateMipmaps = false;
 bankTex.minFilter = THREE.LinearFilter;
 let bankKey = '';
+// Levees (works 1): a soft band along the levee's cells, which the ground draws as an earth bank
+// (a pale crest, a sunny and a shaded side). Weirs (works 2): a wall of stone along the weir's cells.
+const leveeCanvas = document.createElement('canvas');
+leveeCanvas.width = leveeCanvas.height = RIVER_S;
+const leveeCtx = leveeCanvas.getContext('2d');
+const leveeTex = new THREE.CanvasTexture(leveeCanvas);
+leveeTex.flipY = false; leveeTex.generateMipmaps = false; leveeTex.minFilter = THREE.LinearFilter;
+let leveeKey = '', fakeLevee = [];   // fakeLevee: cells from ?debug's __fakeLevee
+naturalTerrainMat.uniforms.tLevee.value = leveeTex;
+function paintLevees(works) {
+  const cells = [];
+  for (let i = 0; i < works.length; i++) if (works[i] === 1) cells.push(i);
+  cells.push(...fakeLevee);
+  const key = cells.join(',');
+  if (key === leveeKey) return;
+  leveeKey = key;
+  const g = leveeCtx, S = RIVER_S, sc = S / (N - 1), k = N / 192;
+  g.clearRect(0, 0, S, S);
+  g.filter = 'blur(1px)';
+  g.strokeStyle = '#f00';
+  g.lineCap = 'round'; g.lineJoin = 'round'; g.lineWidth = 0.75 * k * sc;
+  g.beginPath();
+  const on = new Set(cells);
+  for (const i of cells) {
+    const x = i % N, y = (i - x) / N;
+    g.moveTo(x * sc + 0.01, y * sc); g.lineTo(x * sc, y * sc);
+    for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [-1, 1]]) {
+      if (!on.has(i + dy * N + dx)) continue;
+      g.moveTo(x * sc, y * sc); g.lineTo((x + dx) * sc, (y + dy) * sc);
+    }
+  }
+  g.stroke();
+  leveeTex.needsUpdate = true;
+}
 function drawRivers(L) {
   const g = riverFreshCtx, S = RIVER_S, sc = S / (N - 1), k = N / 192;
   g.clearRect(0, 0, S, S);
@@ -628,6 +675,9 @@ if (RIVER_LINES) {
 // ones, how many pixels, and the share of pixels that changed since the last call.
 if (params.has('debug')) {
   window.__villages = () => villageList.map((v) => v.slice());
+  // draw a levee along the given cells (to check how levees look without waiting for one)
+  window.__fakeLevee = (cells) => { fakeLevee = cells.map(([x, y]) => y * N + x); leveeKey = ''; paintLevees(tex.works.image.data); };
+  window.__works = (kind) => { const d = tex.works.image.data, out = []; for (let i = 0; i < d.length; i++) if (d[i] === kind) out.push([i % N, Math.floor(i / N)]); return out; };
   // look straight down at a cell from a height (for close-up checks)
   window.__look = (x, y, h) => {
     const t = new THREE.Vector3(x - C, groundH[Math.round(y) * N + Math.round(x)], y - C);
@@ -1362,6 +1412,16 @@ function objectMaterial(part) {
           } else {
             col *= 0.8 + 0.3 * vnoise(vec2(atan(p.x, p.z) * 3.0, p.y * 40.0));
           }
+        #elif PART == 4
+          // a weir: a wall of dressed stone (box 1 x 1 x 1, long in x), blocks in courses with
+          // staggered joints, a lighter coping on top, darker and wet toward the foot
+          float course = p.y * 9.0, row = floor(course);
+          float along = (abs(n.x) > 0.7 ? p.z : p.x) * 7.0 + row * 0.5;
+          float joint = max(1.0 - smoothstep(0.0, 0.08, abs(fract(course) - 0.5) - 0.42), 1.0 - smoothstep(0.0, 0.06, abs(fract(along) - 0.5) - 0.44));
+          col = vec3(0.62, 0.6, 0.56) * (0.82 + 0.3 * vnoise(vec2(floor(along), row) * 3.1));
+          col = mix(col, vec3(0.36, 0.35, 0.33), joint * 0.7 * (1.0 - step(0.9, n.y)));
+          if (n.y > 0.9) col = vec3(0.7, 0.68, 0.63) * (0.9 + 0.15 * vnoise(p.xz * 30.0));
+          col *= mix(0.62, 1.0, smoothstep(0.0, 0.55, p.y));
         #else
           // a bridge: weathered planks laid across, darker in the gaps
           col = vec3(0.5, 0.39, 0.28) * (0.8 + 0.2 * smoothstep(0.08, 0.16, fract(p.x * 14.0))) * (0.88 + 0.24 * vnoise(p.xz * vec2(14.0, 3.0)));
@@ -1746,6 +1806,37 @@ const wheels = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.5, 0.5, 0.16
 const posts = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), objectMaterial(3), 6000);
 const rails = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), objectMaterial(3), 6000);
 for (const m of [piers, boats, wheels, posts, rails]) { m.count = 0; m.frustumCulled = false; houseGroup.add(m); }
+// weirs: a stone wall from each of the weir's cells to the next, its top a little over the crest
+// the core raised the ground to, its foot down in the stream bed
+const weirs = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), objectMaterial(4), 400);
+weirs.count = 0; weirs.frustumCulled = false; houseGroup.add(weirs);
+function buildWeirs(works) {
+  const k = N / 192, c = (N - 1) / 2, m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), yAx = new THREE.Vector3(0, 1, 0);
+  const on = new Set();
+  for (let i = 0; i < works.length; i++) if (works[i] === 2) on.add(i);
+  weirs.count = 0;
+  const wall = (x0, y0, x1, y1, top, foot) => {
+    if (weirs.count >= weirs.instanceMatrix.count) return;
+    const len = Math.hypot(x1 - x0, y1 - y0) + 0.3 * k;
+    q.setFromAxisAngle(yAx, -Math.atan2(y1 - y0, x1 - x0));
+    m4.compose(new THREE.Vector3((x0 + x1) / 2 - c, foot, (y0 + y1) / 2 - c), q, new THREE.Vector3(len, top - foot, 0.28 * k));
+    weirs.setMatrixAt(weirs.count++, m4);
+  };
+  for (const i of on) {
+    const x = i % N, y = (i - x) / N;
+    let linked = false;
+    for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [-1, 1], [-1, 0], [0, -1], [-1, -1], [1, -1]]) {
+      const j = i + dy * N + dx;
+      if (!on.has(j)) continue;
+      linked = true;
+      if (j < i) continue;
+      const top = Math.max(groundH[i], groundH[j]) + 0.06 * k, foot = Math.min(groundH[i], groundH[j]) - 0.35 * k;
+      wall(x, y, x + dx, y + dy, top, foot);
+    }
+    if (!linked) wall(x - 0.3 * k, y, x + 0.3 * k, y, groundH[i] + 0.06 * k, groundH[i] - 0.35 * k);
+  }
+  weirs.instanceMatrix.needsUpdate = true;
+}
 function convexHull(pts) {
   const p = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   if (p.length < 3) return p;
@@ -2058,6 +2149,7 @@ function useTerrain(t) {
   buildSkirt(t.H);
   setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T);
   // faced banks (works 3 stone, 4 wattle) go to their own pictures; works keeps levees and weirs
+  paintLevees(t.works); buildWeirs(t.works);
   const wk = t.works.slice();
   for (let i = 0; i < wk.length; i++) { bankKind[i] = wk[i] >= 3 ? wk[i] - 2 : 0; if (wk[i] >= 3) wk[i] = 0; }
   setGrid(tex.works, wk);
