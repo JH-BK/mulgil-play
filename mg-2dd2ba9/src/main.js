@@ -61,7 +61,7 @@ function gridTexture() {
   t.needsUpdate = true;
   return t;
 }
-const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), snow: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture(), lake: gridTexture() };
+const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), snow: gridTexture(), burn: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture(), lake: gridTexture() };
 function setGrid(t, data) { t.image.data.set(data); t.needsUpdate = true; }
 // rivers as smooth ribbons (natural look; see drawRivers), or ?rivers=grid for the older drawing
 // straight from the grid of cells
@@ -69,7 +69,7 @@ const RIVER_LINES = params.get('rivers') !== 'grid';
 const blankTex = new THREE.DataTexture(new Uint8Array(4), 1, 1); blankTex.needsUpdate = true;
 const gridUniforms = {
   tRiver: { value: blankTex },
-  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works }, tSnow: { value: tex.snow }, tTrace: { value: tex.trace },
+  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works }, tSnow: { value: tex.snow }, tBurn: { value: tex.burn }, tTrace: { value: tex.trace },
   tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd },
   uN: { value: N }, uC: { value: C }, uTop: { value: TOP }, uDetail: { value: 0.35 * N / 192 },
 };
@@ -119,7 +119,7 @@ const VIS_CR = `
   }
 `;
 const GRID = NOISE + `
-  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tTrace, tDep, tVis, tSpd, tSnow;
+  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tTrace, tDep, tVis, tSpd, tSnow, tBurn;
   uniform float uN, uC, uTop, uDetail;
   float fetchG(sampler2D t, ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(int(uN) - 1)), 0).r; }
   float lin(sampler2D t, vec2 g) {
@@ -158,7 +158,7 @@ const GRID = NOISE + `
   }`;
 // Both looks share these vertex shaders; only the colouring differs.
 const TERRAIN_VS = GRID + `
-  varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist, vSnow; varying vec3 vN; varying vec2 vXZ;
+  varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist, vSnow, vBurn; varying vec3 vN; varying vec2 vXZ;
   void main() {
     vec2 g = position.xz + uC;
     // cavity: how far this point lies below the ground about two cells around it
@@ -169,6 +169,7 @@ const TERRAIN_VS = GRID + `
     vTrace = lin(tTrace, g);
     vWorks = lin(tWorks, g);
     vSnow = lin(tSnow, g) * 192.0 / uN;   // snow lying, as water (reference-grid height units)
+    vBurn = lin(tBurn, g);                // a wildfire's mark (1 just burnt)
     vField = lin(tField, g);
     vWet = lin(tVis, g);
     float soil, fert;
@@ -295,7 +296,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       vec2 g = xz + uC;
       return vec2(hAt(g + vec2(2.0, 0.0)) - hAt(g - vec2(2.0, 0.0)), hAt(g + vec2(0.0, 2.0)) - hAt(g - vec2(0.0, 2.0))) * 0.25;
     }
-    varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist, vSnow; varying vec3 vN; varying vec2 vXZ;
+    varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist, vSnow, vBurn; varying vec3 vN; varying vec2 vXZ;
     void main() {
       // wet ground: standing water from the grid, running water from the river ribbons
       float wetAll = max(vWet, texture2D(tRiver, (vXZ + uC) / (uN - 1.0)).a * 0.25);
@@ -324,7 +325,9 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       col = mix(col, lush, smoothstep(0.0, 1.0, vFert) * 0.7);
       // forest where the model has it: darker green, a little patchy
       // (no autumn colour: at a year every few seconds it flashed on and off like orange stains)
-      vec3 woods = forest * (0.9 + c0 * 0.16);
+      // higher up the woods turn to darker, bluer conifers (spruce and fir above the broadleaf woods)
+      vec3 conifer = mix(vec3(0.3, 0.45, 0.36), vec3(0.36, 0.45, 0.34), uDry);
+      vec3 woods = mix(forest, conifer, smoothstep(0.3, 0.52, t + (nz - 0.5) * 0.08)) * (0.9 + c0 * 0.16);
       // a crisp, ragged forest edge: a narrow cut-off shifted by fine noise, anti-aliased to a pixel
       float edgeN = vnoise(q * 1.7) * 0.6 + vnoise(q * 4.3) * 0.4;
       // no forest under water that is drawn (a flood, a new lake): the trees stop at the shore
@@ -341,6 +344,9 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
         woods *= mix(vec3(1.0), vec3(0.9, 1.05, 0.94), smoothstep(0.45, 0.8, vnoise(tq * 0.37 + 9.0)) * near);
       }
       col = mix(col, woods * canopyShade, inWoods);
+      // a wildfire's mark: charred ground and black stems, greening again over about eight years
+      float charred = smoothstep(0.05, 0.6, vBurn) * (0.75 + 0.25 * vnoise(q * 3.0));
+      col = mix(col, vec3(0.2, 0.18, 0.15) * (0.8 + 0.4 * edgeN), charred * 0.8);
       // farmland around villages: fields of uneven size and shape, long along the contours as
       // fields on a slope are laid out (on the flat, in no one direction), each with its own crop,
       // rows that follow the contour, and grassy balks between them. (A square grid of plots looked
@@ -384,6 +390,10 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       col = mix(col, rock * (0.88 + nz * 0.24), rk);
       // snow where the core has snow lying (SN), thin at its edges, with rock showing on steep faces
       float sn = smoothstep(0.002, 0.012, vSnow * (0.75 + 0.5 * nz)) * (1.0 - smoothstep(0.5, 0.78, slope));
+      // below the snow line, deep snow that has crept down is glacier ice: blue-grey, with streaks
+      // along the slope
+      float ice = smoothstep(0.0, 0.05, uSnow - t) * smoothstep(0.006, 0.03, vSnow);
+      snow = mix(snow, vec3(0.7, 0.8, 0.88) * (0.88 + 0.16 * vnoise(vXZ * uScale * vec2(6.0, 22.0))), ice * 0.85);
       col = mix(col, snow, sn);
       // an old river course the water has left: a darker, damp-meadow strip
       float old = smoothstep(0.12, 0.6, vTrace) * (1.0 - smoothstep(0.02, 0.12, wetAll));
@@ -679,6 +689,7 @@ if (params.has('debug')) {
   window.__villages = () => villageList.map((v) => v.slice());
   // draw a levee along the given cells (to check how levees look without waiting for one)
   window.__fakeLevee = (cells) => { fakeLevee = cells.map(([x, y]) => y * N + x); leveeKey = ''; paintLevees(tex.works.image.data); };
+  window.__burn = () => { const d = tex.burn.image.data; let best = -1, bv = 0; for (let i = 0; i < d.length; i++) if (d[i] > bv) { bv = d[i]; best = i; } return best < 0 ? null : [best % N, Math.floor(best / N), bv]; };
   window.__works = (kind) => { const d = tex.works.image.data, out = []; for (let i = 0; i < d.length; i++) if (d[i] === kind) out.push([i % N, Math.floor(i / N)]); return out; };
   // look straight down at a cell from a height (for close-up checks)
   window.__look = (x, y, h) => {
@@ -2150,6 +2161,7 @@ function useTerrain(t) {
   groundH = t.H; groundD = t.D; groundSafe = t.safe;
   buildSkirt(t.H);
   setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T);
+  if (t.burn) setGrid(tex.burn, t.burn);
   if (t.SN) {
     // snow drawn a little blurred (two passes of 1-2-1 each way), so its edge is a soft curve
     // instead of the grid's steps
@@ -2182,7 +2194,10 @@ function useSnapshot(m) {
   readWeather(m.clouds);
   drawVillages(m.villages);
   villageList = m.villages;
+  if (m.past && !chronicle.length) notify(m.past, true);
   if (m.events && m.events.length) notify(m.events);
+  if (m.series) addSeries(m.series);
+  lastYear = m.year;
   // ?pick opens the story of the largest village once there is one (for screenshots)
   if (params.has('pick') && !picked && !storyKey && villageList.length) {
     const want = +params.get('pick');   // ?pick=3: that village (by id); ?pick alone: the largest
@@ -2218,6 +2233,7 @@ worker.onmessage = (e) => {
     haveWater = false;   // pictures of the old map still on their way do not count
     if (params.has('perf')) console.log('engine', m.engine);
     seed = m.seed;
+    if (!m.loaded) { chronicle = []; series = []; chronDirty = true; }   // a new world starts its own record
     useTerrain(m.terrain);
     const u = new URL(location.href);
     u.searchParams.set('seed', seed);
@@ -2226,6 +2242,8 @@ worker.onmessage = (e) => {
   else if (m.type === 'perf') console.log(m.text);
   else if (m.type === 'fail') { ui.clock.textContent = T.noCore; loadingText.textContent = T.noCore; loadingEl.querySelector('.spin').remove(); console.error(m.text); }
   else if (m.type === 'nope') nope();
+  else if (m.type === 'saved') saved(m);
+  else if (m.type === 'loadFailed') { toast(T.loadFailed); loadingEl.classList.add('done'); }
   else if (m.type === 'progress') { ui.clock.textContent = T.computing(m.year); loadingText.textContent = T.computing(m.year); computing = true; }
   else if (m.type === 'snap') {
     computing = false;
@@ -2304,7 +2322,7 @@ function showStory(st) {
   storyEl.now.textContent = st.ruin ? T.ruinNow(st.ruin, st.peak) : T.now(st.pop, st.peak, st.cap);
   const wood = T.woodLevels[st.wood > 0.7 ? 0 : st.wood > 0.4 ? 1 : 2];
   storyEl.facts.innerHTML = '';
-  for (const t of [T.founded(st.founded), st.water === 'river' ? T.river : T.well, T.wood(wood), T.floods(st.floods)]) {
+  for (const t of [T.founded(st.founded), st.water === 'river' ? T.river : st.coast ? T.wellCoast : T.well, T.wood(wood), T.floods(st.floods)]) {
     const span = document.createElement('span');
     span.textContent = t;
     storyEl.facts.append(span);
@@ -2321,9 +2339,10 @@ function showStory(st) {
   pickRing.scale.setScalar(N / 192 * 1.2);
   pickRing.visible = true;
   storyEl.box.hidden = false;
+  showFollow();
 }
 function closeStory() {
-  picked = 0; storyKey = '';
+  picked = 0; storyKey = ''; following = 0;
   storyEl.box.hidden = true;
   pickRing.visible = false;
   worker.postMessage({ type: 'select', id: 0 });
@@ -2347,6 +2366,7 @@ function villageAt(cx, cy) {
 // ---- picking a village: its story, the camera flown to it ----
 function pickVillage(id) {
   picked = id; storyKey = '';
+  chronEl.box.hidden = true;
   worker.postMessage({ type: 'select', id });
   
   closeMenu();
@@ -2368,24 +2388,171 @@ function stepFlight(now) {
 }
 
 // ---- notices: a line at the top when something happens; a tap goes there ----
-const NOTICE = new Set(['found', 'flood', 'ruin', 'damBreak', 'hall', 'harbor', 'mill', 'palisade', 'granary', 'tower', 'levee', 'leveeUp', 'guardStone', 'guardWattle', 'woodlot', 'peat', 'stoneHouses', 'plant', 'fire']);
-function notify(events) {
+// (great storms come every few years in a wet spell: they go to the chronicle, not to a notice)
+const NOTICE = new Set(['found', 'flood', 'ruin', 'damBreak', 'hall', 'harbor', 'mill', 'palisade', 'granary', 'tower', 'levee', 'leveeUp', 'guardStone', 'guardWattle', 'woodlot', 'peat', 'stoneHouses', 'plant', 'fire', 'snowAdvance', 'snowRetreat']);
+function toast(text, yearText, onTap) {
+  if (ui.toasts.children.length >= 3) return;   // a few at a time, not a flood of them
+  const el = document.createElement('div');
+  el.className = 'toast';
+  if (yearText) { const b = document.createElement('b'); b.textContent = yearText; el.append(b); }
+  el.append(text);
+  el.onclick = () => { if (onTap) onTap(); el.remove(); };
+  ui.toasts.append(el);
+  setTimeout(() => el.classList.add('out'), 5000);
+  setTimeout(() => el.remove(), 5600);
+}
+// what an event says, and where it was: a village's (its name, its place) or the land's (a place)
+function eventText(e) {
+  if (e.name) return T.notice[e.kind] ? T.notice[e.kind](e.name) : e.kind;
+  return T.land[e.kind] || e.kind;
+}
+function notify(events, quiet) {
   for (const e of events) {
-    if (!NOTICE.has(e.kind)) continue;
-    const v = villageList.find((u) => u[0] === e.id);
-    const name = v ? (lang === 'en' ? v[10] : v[9]) : '';
-    if (!name || ui.toasts.children.length >= 3) continue;   // a few at a time, not a flood of them
-    const el = document.createElement('div');
-    el.className = 'toast';
-    const b = document.createElement('b');
-    b.textContent = T.year(e.year);
-    el.append(b, T.notice[e.kind](name));
-    el.onclick = () => { if (v) { flyTo(v[1], v[2]); pickVillage(e.id); } el.remove(); };
-    ui.toasts.append(el);
-    setTimeout(() => el.classList.add('out'), 5000);
-    setTimeout(() => el.remove(), 5600);
+    const v = e.id ? villageList.find((u) => u[0] === e.id) : null;
+    const entry = { year: e.year, kind: e.kind, id: e.id, x: e.x, y: e.y, name: v ? v[9] : '', nameEn: v ? v[10] : '' };
+    if (v && e.x < 0) { entry.x = v[1]; entry.y = v[2]; }
+    if (!(e.id && !v)) record(entry);
+    if (quiet || !NOTICE.has(e.kind) || (e.id && !v)) continue;
+    const named = { ...entry, name: lang === 'en' ? entry.nameEn : entry.name };
+    toast(eventText(named), T.year(e.year), () => { if (entry.x >= 0) flyTo(entry.x, entry.y); if (v) pickVillage(e.id); });
   }
 }
+
+// ---- the chronicle: everything that happened, with charts of the world year by year ----
+let chronicle = [];   // {year, kind, id, x, y, name, nameEn}, oldest first
+let series = [];      // [year, people, villages, woods %, snow %, warmth, wetness]
+const chronEl = { box: document.getElementById('chron'), list: document.getElementById('chronList'), chart: document.getElementById('chart'), key: document.getElementById('chartKey') };
+let chronDirty = true;
+function record(entry) {
+  chronicle.push(entry);
+  if (chronicle.length > 600) chronicle.splice(0, chronicle.length - 600);
+  chronDirty = true;
+}
+function addSeries(rows) { for (const r of rows) series.push(r); if (series.length > 3000) series.splice(0, series.length - 3000); chronDirty = true; }
+const CHART = [
+  ['people', '#c0563b', (r) => r[1]], ['woods', '#3f8a4a', (r) => r[3]], ['snow', '#7aa6c9', (r) => r[4]],
+  ['warm', '#e0a030', (r) => r[5]], ['wet', '#4b6fb5', (r) => r[6]],
+];
+function drawChart() {
+  const cv = chronEl.chart, dpr = Math.min(2, devicePixelRatio || 1);
+  const W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  chronEl.key.innerHTML = '';
+  if (series.length < 2) return;
+  const y0 = series[0][0], y1 = series[series.length - 1][0], pad = 4;
+  const sx = (y) => pad + (y - y0) / Math.max(1, y1 - y0) * (W - 2 * pad);
+  g.strokeStyle = getComputedStyle(document.body).getPropertyValue('--line') || '#ccc';
+  g.lineWidth = 1;
+  g.font = '11px system-ui, sans-serif';
+  g.fillStyle = getComputedStyle(chronEl.box).color;
+  // a faint line every 50 years, with the year
+  for (let y = Math.ceil(y0 / 50) * 50; y <= y1; y += 50) {
+    g.globalAlpha = 0.35; g.beginPath(); g.moveTo(sx(y), 0); g.lineTo(sx(y), H - 14); g.stroke();
+    g.globalAlpha = 0.7; g.fillText(T.year(y), sx(y) + 2, H - 3);
+  }
+  g.globalAlpha = 1;
+  // each line on its own scale (its own lowest and highest), so all of them show their swings
+  for (const [key, colour, get] of CHART) {
+    let lo = Infinity, hi = -Infinity;
+    for (const r of series) { const v = get(r); if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (hi - lo < 1e-6) { hi = lo + 1; }
+    g.strokeStyle = colour; g.lineWidth = 1.6; g.beginPath();
+    series.forEach((r, i) => { const x = sx(r[0]), y = 4 + (1 - (get(r) - lo) / (hi - lo)) * (H - 24); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+    const last = get(series[series.length - 1]);
+    const span = document.createElement('span');
+    const sw = document.createElement('i'); sw.style.background = colour;
+    span.append(sw, `${T.chartKey[key]} ${key === 'warm' || key === 'wet' ? last.toFixed(2) : Math.round(last)}`);
+    chronEl.key.append(span);
+  }
+}
+function drawChronicle() {
+  if (chronEl.box.hidden || !chronDirty) return;
+  chronDirty = false;
+  drawChart();
+  chronEl.list.innerHTML = '';
+  if (!chronicle.length) { const li = document.createElement('li'); li.textContent = T.noChronicle; chronEl.list.append(li); return; }
+  for (const e of [...chronicle].reverse().slice(0, 300)) {
+    const li = document.createElement('li');
+    if (!e.id) li.className = 'land';
+    const b = document.createElement('b');
+    b.textContent = T.year(e.year);
+    li.append(b, eventText({ ...e, name: lang === 'en' ? e.nameEn : e.name }));
+    li.onclick = () => { if (e.x >= 0) flyTo(e.x, e.y); if (e.id && villageList.some((v) => v[0] === e.id && !v[4])) pickVillage(e.id); };
+    chronEl.list.append(li);
+  }
+}
+document.getElementById('chronBtn').onclick = () => { closeMenu(); closeStory(); chronEl.box.hidden = false; chronDirty = true; drawChronicle(); };
+document.getElementById('chronClose').onclick = () => { chronEl.box.hidden = true; };
+setInterval(drawChronicle, 1000);
+
+// ---- following a village: the camera keeps it in the middle (it may move, after a flood) ----
+let following = 0;
+const followBtn = document.getElementById('storyFollow');
+followBtn.onclick = () => { following = following === picked ? 0 : picked; showFollow(); };
+function showFollow() { followBtn.classList.toggle('on', !!following && following === picked); followBtn.textContent = following && following === picked ? T.following : T.follow; }
+function stepFollow() {
+  if (!following || flight) return;
+  const v = villageList.find((u) => u[0] === following && !u[4]);
+  if (!v) { following = 0; showFollow(); return; }
+  const to = new THREE.Vector3(v[1] - C, groundH[v[2] * N + v[1]], v[2] - C);
+  const d = to.clone().sub(controls.target);
+  if (d.length() > N * 0.15) { flyTo(v[1], v[2]); return; }   // it moved far: fly there
+  d.multiplyScalar(0.06);
+  controls.target.add(d); camera.position.add(d);
+}
+
+// ---- saving the world, taking it up again, and a link to the same land ----
+// One saved world is kept in the browser (IndexedDB, gzip-compressed): the core's state as bytes
+// with the chronicle and charts so far. A save is for a map of the same grid size; one of another
+// size opens the page again at that size.
+const DB = () => new Promise((res, rej) => {
+  const r = indexedDB.open('untitled-sim', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('saves');
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+});
+async function dbGet(key) { const db = await DB(); return new Promise((res, rej) => { const q = db.transaction('saves').objectStore('saves').get(key); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function dbPut(key, val) { const db = await DB(); return new Promise((res, rej) => { const t = db.transaction('saves', 'readwrite'); t.objectStore('saves').put(val, key); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
+const zip = async (bytes) => new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+const unzip = async (blob) => new Uint8Array(await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+let lastYear = 0;
+async function showLoadButton() {
+  try { const s = await dbGet('slot'); document.getElementById('loadBtn').textContent = s ? T.loadAt(s.year) : T.load; } catch {}
+}
+document.getElementById('saveBtn').onclick = () => { closeMenu(); toast(T.saving); worker.postMessage({ type: 'save' }); };
+async function saved(m) {
+  try {
+    const data = await zip(m.bytes);
+    await dbPut('slot', { seed, N, year: m.year, climate: climateName, date: Date.now(), chronicle, series, data });
+    toast(T.saved(m.year));
+    showLoadButton();
+  } catch (err) { console.error(err); toast(T.loadFailed); }
+}
+async function loadSaved() {
+  let s = null;
+  try { s = await dbGet('slot'); } catch {}
+  if (!s) { toast(T.noSave); return; }
+  if (s.N !== N) { const u = new URL(location.href); u.searchParams.set('n', s.N); u.searchParams.set('load', '1'); u.searchParams.delete('years'); location.href = u; return; }
+  const bytes = await unzip(s.data);
+  climateName = s.climate || climateName; showClimate();
+  chronicle = s.chronicle || []; series = s.series || []; chronDirty = true;
+  closeStory(); following = 0;
+  haveGround = false; haveWater = false; readyFrames = 0;
+  loadingText.textContent = T.loading;
+  loadingEl.classList.remove('done');
+  worker.postMessage({ type: 'load', seed: s.seed, bytes, climate: CLIMATES[climateName] }, [bytes.buffer]);
+}
+document.getElementById('loadBtn').onclick = () => { closeMenu(); loadSaved(); };
+document.getElementById('shareBtn').onclick = async () => {
+  closeMenu();
+  const u = new URL(location.origin + location.pathname);
+  u.searchParams.set('seed', seed); u.searchParams.set('years', lastYear); u.searchParams.set('climate', climateName);
+  try { await navigator.clipboard.writeText(u.toString()); toast(T.copied(lastYear)); } catch { prompt('', u.toString()); }
+};
+showLoadButton();
 
 // ---- name tags over the villages when the camera is close enough to see them ----
 const tagEls = new Map();
@@ -2496,6 +2663,7 @@ function applyLang(l) {
   for (const b of document.querySelectorAll('#langSeg button')) b.classList.toggle('on', b.dataset.lang === l);
   try { showClimate(); } catch {}   // (before the climate is set up at start, the button is labelled then)
   storyKey = '';                    // redraw an open story in the new language
+  chronDirty = true; showFollow(); showLoadButton();
   try { localStorage.setItem('lang', l); } catch {}
 }
 for (const b of document.querySelectorAll('#langSeg button')) b.onclick = () => applyLang(b.dataset.lang);
@@ -2652,6 +2820,8 @@ for (const b of document.querySelectorAll('#climateSeg button')) b.onclick = () 
 };
 showClimate();
 worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0), perf: params.has('perf'), noSimd: params.has('nosimd'), climate: CLIMATES[climateName] });   // ?nosimd: the build for browsers without SIMD
+// ?load: take up the saved world (the page was opened again at the save's grid size)
+if (params.has('load')) { const u = new URL(location.href); u.searchParams.delete('load'); history.replaceState(null, '', u); loadSaved(); }
 if (params.has('demo')) {
   worker.postMessage({ type: 'demo', count: +params.get('demo') || 3 });
   
@@ -2683,6 +2853,7 @@ renderer.setAnimationLoop((now) => {
     if (m.userData.pulse) { m.scale.setScalar(pulse); m.material.opacity = 1.3 - pulse * 0.7; }
   });
   stepFlight(now);
+  stepFollow();
   controls.update();
   updateTags();
   // haze starts a little behind the middle of the map and thickens toward the far edge,

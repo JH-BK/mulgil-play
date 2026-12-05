@@ -61,17 +61,31 @@ function wasmEngine(seed) {
       b.lines = new Float32Array(M.HEAPF32.buffer, M._mg_lines(c), M._mg_lines_len(c)).slice();
     },
     state: (sel) => JSON.parse(M.UTF8ToString(M._mg_state(c, sel || 0))),
-    terrain: () => ({ H: grid(0).slice(), D: grid(1).slice(), F: grid(2).slice(), T: grid(3).slice(), works: grid(4).slice(), safe: grid(13).slice(), SN: grid(14).slice() }),
+    terrain: () => ({ H: grid(0).slice(), D: grid(1).slice(), F: grid(2).slice(), T: grid(3).slice(), works: grid(4).slice(), safe: grid(13).slice(), SN: grid(14).slice(), burn: grid(15).slice() }),
     dirty: () => M._mg_terrain_dirty(c, 0) === 1,
     clearDirty: () => { M._mg_terrain_dirty(c, 1); },
     touch: (tool, x, y) => M._mg_touch(c, TOOLS[tool] ?? 3, x, y),
     demo: (k) => M._mg_demo(c, k),
     climate: (s) => M._mg_set_climate(c, s),
     events: () => JSON.parse(M.UTF8ToString(M._mg_events(c))),
+    stat: (k) => M._mg_stat(c, k),
+    // the whole world as bytes, and back (see core/save.cpp): 0 taken up, else it was not a save
+    // of this grid size
+    save: () => { const p = M._mg_save(c), len = M._mg_save_len(c); return M.HEAPU8.slice(p, p + len); },
+    load: (bytes) => { const q = M._mg_load_buffer(c, bytes.length); M.HEAPU8.set(bytes, q); return M._mg_load(c); },
     free: () => M._mg_free(c),
   };
 }
 
+// the world year by year, for the page's charts: [year, people, villages, woods and snow (per cent
+// of the land), the slow climate's warmth (-1..1) and wetness (about 1)]
+let series = [], lastSampled = 0;
+function sample() {
+  const y = eng.year();
+  if (y === lastSampled) return;
+  lastSampled = y;
+  series.push([y, eng.stat(5), eng.stat(4), +eng.stat(15).toFixed(1), +eng.stat(16).toFixed(1), +eng.stat(17).toFixed(2), +eng.stat(18).toFixed(2)]);
+}
 let selected = 0;          // the picked village, whose story goes with every picture
 let seenEvents = null;
 let paused = false;
@@ -79,14 +93,17 @@ function snapshot() {
   const b = buffers();
   eng.prepare(b);
   const msg = { type: 'snap', b, ...eng.state(selected) };
-  // events new since the last picture (the core keeps its latest 30), for the page's notices
+  // events new since the last picture (the core keeps its latest 300), for the page's notices
   const fresh = [], all = eng.events();
-  if (!seenEvents) seenEvents = new Set(all.map(([year, kind, id]) => `${year}:${kind}:${id}`));   // a new world: what came before is not news
-  for (const [year, kind, id] of all) {
-    const key = `${year}:${kind}:${id}`;
-    if (!seenEvents.has(key)) { seenEvents.add(key); fresh.push({ year, kind, id }); }
+  // a new world: what came before (a run ahead) is not news, but goes to the chronicle
+  if (!seenEvents) { seenEvents = new Set(all.map(([year, kind, id, x, y]) => `${year}:${kind}:${id}:${x}:${y}`)); msg.past = all.map(([year, kind, id, x, y]) => ({ year, kind, id, x, y })); }
+  for (const [year, kind, id, x, y] of all) {
+    const key = `${year}:${kind}:${id}:${x}:${y}`;
+    if (!seenEvents.has(key)) { seenEvents.add(key); fresh.push({ year, kind, id, x, y }); }
   }
   msg.events = fresh;
+  sample();
+  if (series.length) { msg.series = series; series = []; }
   if (!selected) msg.story = null;
   const transfer = [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer, b.lake.buffer, b.lines.buffer];
   // The ground changes slowly: send it about twice a second when it has changed.
@@ -139,6 +156,7 @@ function startWorld(seed, years) {
   eng = wasmEngine(seed);
   eng.climate(climate);
   seenEvents = null;
+  series = []; lastSampled = 0;
   stepCount = 0;
   lastTerrainSent = -1;
   // Running ahead (?years) uses twice the time step: it stays stable, and after 60 years the
@@ -151,7 +169,7 @@ function startWorld(seed, years) {
   postMessage({ type: 'world', seed, engine: eng.kind, terrain: eng.terrain() });
   const ff = () => {
     const t0 = performance.now();
-    while (done < steps && performance.now() - t0 < 50) { eng.step(DT_FF); done++; stepCount++; }
+    while (done < steps && performance.now() - t0 < 50) { eng.step(DT_FF); done++; stepCount++; if (done % 300 === 0) sample(); }
     if (done < steps) {
       postMessage({ type: 'progress', year: eng.year() });
       setTimeout(ff, 0);
@@ -170,6 +188,22 @@ function startWorld(seed, years) {
     loop();
   };
   ff();
+}
+
+// take up a saved world: a world of the saved seed, then the save over it
+function loadWorld(seed, bytes) {
+  running = false;
+  const old = eng;
+  eng = wasmEngine(seed);
+  const r = eng.load(bytes);
+  if (r !== 0) { eng.free(); eng = old; running = true; postMessage({ type: 'loadFailed', code: r }); loop(); return; }
+  if (old) old.free();
+  eng.climate(climate);
+  seenEvents = null; series = []; lastSampled = eng.year();
+  stepCount = 0; lastTerrainSent = -1;
+  postMessage({ type: 'world', seed, engine: eng.kind, terrain: eng.terrain(), loaded: true });
+  simClock = 0; wallStart = performance.now(); running = true; wanted = true;
+  loop();
 }
 
 onmessage = async (e) => {
@@ -207,5 +241,10 @@ onmessage = async (e) => {
     if (!paused && running) { wallStart = performance.now() - (simClock / (RATE * (fast ? 3 : 1))) * 1000; loop(); }
   }
   else if (m.type === 'demo') eng.demo(m.count);
+  else if (m.type === 'save') {
+    const bytes = eng.save();
+    postMessage({ type: 'saved', bytes, year: eng.year() }, [bytes.buffer]);
+  }
+  else if (m.type === 'load') { if (m.climate) climate = m.climate; loadWorld(m.seed, m.bytes); }
 };
 let queued = [];

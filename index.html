@@ -49,6 +49,23 @@
   #menu .seg { display: flex; gap: 4px; }
   #menu .seg button, #menu .wide { flex: 1; padding: 9px 4px; border-radius: 10px; border: 1px solid var(--line); background: none; }
   #menu .seg button.on { background: var(--on); border-color: var(--online); }
+  #menu .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #chron { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(max(14px, env(safe-area-inset-bottom)) + 64px);
+    width: min(520px, calc(100vw - 24px)); max-height: min(70vh, 640px); overflow-y: auto; z-index: 10; padding: 14px 16px 12px;
+    border-radius: 16px; background: var(--panelSolid); border: 1px solid var(--line); color: var(--ink); box-shadow: 0 8px 30px rgba(0,0,0,0.18); }
+  #chron[hidden] { display: none; }
+  #chronClose { position: absolute; top: 8px; right: 10px; border: none; background: none; font-size: 22px; color: var(--ink2); cursor: pointer; }
+  #chronTitle { font-weight: 600; font-size: 17px; margin-bottom: 8px; }
+  #chart { position: static; width: 100%; height: 150px; display: block; }
+  #chartKey { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--ink2); margin: 4px 0 8px; }
+  #chartKey i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+  #chronList { list-style: none; margin: 0; padding: 0; font-size: 13.5px; }
+  #chronList li { padding: 5px 2px; border-top: 1px solid var(--line); cursor: pointer; }
+  #chronList li:hover { background: var(--on); }
+  #chronList li b { display: inline-block; min-width: 52px; color: var(--ink2); font-weight: 500; }
+  #chronList li.land { color: var(--ink2); }
+  #storyFollow { margin-top: 10px; width: 100%; padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: none; color: var(--ink); cursor: pointer; }
+  #storyFollow.on { background: var(--on); border-color: var(--online); }
   #menu .wide.warn { border-color: #c98a5a; color: #9b4f1e; }
   /* notices of what happens, at the top */
   #toasts { position: fixed; top: calc(max(14px, env(safe-area-inset-top)) + 34px); left: 50%; transform: translateX(-50%);
@@ -71,7 +88,7 @@
   body[data-look="natural"] { --panel: rgba(255, 255, 255, 0.7); --panelSolid: rgba(252, 252, 248, 0.96); --line: #b6c9b4;
     --ink: #1f3a2a; --ink2: #5a7564; --on: rgba(140, 185, 130, 0.45); --online: #6f9a6c; --ring: rgba(111, 154, 108, 0.25);
     --tag: rgba(255, 255, 252, 0.82); }
-  body.clean #dock, body.clean #menu, body.clean #toasts, body.clean #tags { display: none; }
+  body.clean #dock, body.clean #menu, body.clean #toasts, body.clean #tags, body.clean #chron { display: none; }
   #story { position: fixed; left: 12px; right: 12px; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 64px); z-index: 10;
     max-width: 420px; margin: 0 auto; padding: 14px 16px 12px; border-radius: 14px;
     background: rgba(8, 20, 46, 0.88); border: 1px solid #2c4f86; color: #cfe6ff; font-size: 13px; line-height: 1.5;
@@ -95,7 +112,7 @@
   body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-a670b6b/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-a670b6b/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-2dd2ba9/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-2dd2ba9/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
@@ -109,6 +126,14 @@
   <div id="storyNow"></div>
   <div id="storyFacts"></div>
   <ol id="storyLog"></ol>
+  <button class="wide" id="storyFollow" data-t="follow">따라가기</button>
+</div>
+<div id="chron" hidden>
+  <button id="chronClose" aria-label="닫기" data-t-label="close">×</button>
+  <div id="chronTitle" data-t="chronicle">연대기</div>
+  <canvas id="chart"></canvas>
+  <div id="chartKey"></div>
+  <ol id="chronList"></ol>
 </div>
 <div id="tags"></div>
 <div id="toasts"></div>
@@ -128,9 +153,11 @@
     <div class="seg" id="lookSeg"><button data-look="natural" data-t="natural">자연</button><button data-look="sim" data-t="simLook">시뮬레이션</button></div></div>
   <div class="row"><div class="label" data-t="langLabel">언어</div>
     <div class="seg" id="langSeg"><button data-lang="ko">한국어</button><button data-lang="en">English</button></div></div>
+  <div class="pair"><button class="wide" id="chronBtn" data-t="chronicle">연대기</button><button class="wide" id="shareBtn" data-t="share">링크 복사</button></div>
+  <div class="pair"><button class="wide" id="saveBtn" data-t="save">저장</button><button class="wide" id="loadBtn" data-t="load">이어 보기</button></div>
   <button class="wide" id="resetView" data-t="resetView">처음 시점으로</button>
   <button class="wide warn" id="regen" data-t="regen">새 지형</button>
 </div>
-<script type="module" src="./mg-a670b6b/src/main.js"></script>
+<script type="module" src="./mg-2dd2ba9/src/main.js"></script>
 </body>
 </html>

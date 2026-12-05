@@ -7,6 +7,15 @@ export const TEXT = {
     pause: '멈춤', normal: '보통', menu: '메뉴', climateLabel: '기후', lookLabel: '보기', langLabel: '언어',
     dry: '건조', temperate: '온대', wet: '습윤', natural: '자연', simLook: '시뮬레이션', resetView: '처음 시점으로',
     regenSure: '한 번 더 누르면 새 지형',
+    chronicle: '연대기', share: '링크 복사', save: '저장', load: '이어 보기', loadAt: (y) => `이어 보기 · ${y}년`,
+    saved: (y) => `${y}년째 세계를 저장했어요`, saving: '저장하는 중…', noSave: '저장한 세계가 없어요', loadFailed: '저장한 세계를 불러오지 못했어요',
+    copied: (y) => `링크를 복사했어요 (같은 지형을 ${y}년까지 돌려서 열어요)`, follow: '따라가기', following: '따라가는 중',
+    chartKey: { people: '사람', woods: '숲 %', snow: '눈 %', warm: '기온', wet: '비' },
+    noChronicle: '아직 기록이 없어요',
+    wellCoast: '물: 우물 (바닷물은 못 마심)',
+    land: {
+      fire: '산불이 남', storm: '큰 폭풍이 지나감', snowAdvance: '눈이 넓어지고 빙하가 내려옴', snowRetreat: '눈이 줄고 빙하가 물러남',
+    },
     notice: {
       found: (n) => `${n} 마을이 생겼어요`, flood: (n) => `${n}에 홍수`, ruin: (n) => `${n}: 사람들이 모두 떠남`,
       damBreak: (n) => `${n}: 보가 터짐`, hall: (n) => `${n}: 회관을 지음`, harbor: (n) => `${n}: 부두를 놓음`,
@@ -41,6 +50,15 @@ export const TEXT = {
     pause: 'Pause', normal: 'Normal', menu: 'Menu', climateLabel: 'Climate', lookLabel: 'Look', langLabel: 'Language',
     dry: 'Dry', temperate: 'Temperate', wet: 'Wet', natural: 'Natural', simLook: 'Simulation', resetView: 'Reset view',
     regenSure: 'Press again for new land',
+    chronicle: 'Chronicle', share: 'Copy link', save: 'Save', load: 'Continue', loadAt: (y) => `Continue · year ${y}`,
+    saved: (y) => `Saved the world at year ${y}`, saving: 'Saving…', noSave: 'No saved world yet', loadFailed: 'Could not open the saved world',
+    copied: (y) => `Link copied (it opens the same land, run to year ${y})`, follow: 'Follow', following: 'Following',
+    chartKey: { people: 'People', woods: 'Woods %', snow: 'Snow %', warm: 'Warmth', wet: 'Rain' },
+    noChronicle: 'Nothing recorded yet',
+    wellCoast: 'Water: wells (sea water is salt)',
+    land: {
+      fire: 'A wildfire', storm: 'A great storm passed', snowAdvance: 'The snow spread; the glaciers came down', snowRetreat: 'The snow shrank; the glaciers drew back',
+    },
     notice: {
       found: (n) => `${n} was founded`, flood: (n) => `Flood at ${n}`, ruin: (n) => `${n} was abandoned`,
       damBreak: (n) => `${n}: the dam burst`, hall: (n) => `${n} built a hall`, harbor: (n) => `${n} built a jetty`,
