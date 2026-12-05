@@ -388,8 +388,17 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       rk = max(rk, (1.0 - smoothstep(0.012, 0.04, vSoil)) * 0.85);
       rk = max(rk, smoothstep(0.7, 0.92, t) * 0.6);
       col = mix(col, rock * (0.88 + nz * 0.24), rk);
-      // snow where the core has snow lying (SN), thin at its edges, with rock showing on steep faces
-      float sn = smoothstep(0.002, 0.012, vSnow * (0.75 + 0.5 * nz)) * (1.0 - smoothstep(0.5, 0.78, slope));
+      // Snow, drawn as a snow line looks: above the line it fades in over a band of height (about
+      // 100 m), patchy with the ground, lingering in hollows and on faces turned from the sun; where
+      // it lies at all comes from the core (SN, spread wide here so it only says where snow can
+      // be), and deep snow that has crept below the line (glacier tongues) shows there too. (The
+      // core's snow field drawn directly gave an edge as if cut with a knife: it is nearly all or
+      // nothing from one cell to the next.)
+      float sunOn = dot(normalize(vN), uLight);
+      float can = smoothstep(0.0003, 0.006, vSnow);
+      float band = smoothstep(uSnow - 0.03, uSnow + 0.05, t + (nz - 0.5) * 0.08 + (edgeN - 0.5) * 0.03 + clamp(vCav, -1.0, 1.0) * 0.02 - sunOn * 0.015);
+      float tongue = smoothstep(0.008, 0.04, vSnow);
+      float sn = max(band, tongue) * can * (1.0 - smoothstep(0.42, 0.66, slope));
       // below the snow line, deep snow that has crept down is glacier ice: blue-grey, with streaks
       // along the slope
       float ice = smoothstep(0.0, 0.05, uSnow - t) * smoothstep(0.006, 0.03, vSnow);
@@ -2163,10 +2172,10 @@ function useTerrain(t) {
   setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T);
   if (t.burn) setGrid(tex.burn, t.burn);
   if (t.SN) {
-    // snow drawn a little blurred (two passes of 1-2-1 each way), so its edge is a soft curve
-    // instead of the grid's steps
+    // the snow field spread wide (five passes of 1-2-1 each way): it says where snow can be drawn,
+    // the height draws its edge (see the terrain shader)
     const a = t.SN.slice(), b = new Float32Array(a.length);
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 5; pass++) {
       for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const i = y * N + x; b[i] = (a[x > 0 ? i - 1 : i] + 2 * a[i] + a[x < N - 1 ? i + 1 : i]) * 0.25; }
       for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const i = y * N + x; a[i] = (b[y > 0 ? i - N : i] + 2 * b[i] + b[y < N - 1 ? i + N : i]) * 0.25; }
     }
