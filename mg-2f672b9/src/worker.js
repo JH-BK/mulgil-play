@@ -61,7 +61,7 @@ function wasmEngine(seed) {
       b.lines = new Float32Array(M.HEAPF32.buffer, M._mg_lines(c), M._mg_lines_len(c)).slice();
     },
     state: (sel) => JSON.parse(M.UTF8ToString(M._mg_state(c, sel || 0))),
-    terrain: () => ({ H: grid(0).slice(), D: grid(1).slice(), F: grid(2).slice(), T: grid(3).slice(), works: grid(4).slice(), safe: grid(13).slice() }),
+    terrain: () => ({ H: grid(0).slice(), D: grid(1).slice(), F: grid(2).slice(), T: grid(3).slice(), works: grid(4).slice(), safe: grid(13).slice(), SN: grid(14).slice() }),
     dirty: () => M._mg_terrain_dirty(c, 0) === 1,
     clearDirty: () => { M._mg_terrain_dirty(c, 1); },
     touch: (tool, x, y) => M._mg_touch(c, TOOLS[tool] ?? 3, x, y),

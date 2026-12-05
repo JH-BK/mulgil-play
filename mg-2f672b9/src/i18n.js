@@ -14,6 +14,8 @@ export const TEXT = {
       tower: (n) => `${n}: 탑을 올려 고을이 됨`,
       levee: (n) => `${n}: 강가에 둑을 쌓음`, leveeUp: (n) => `${n}: 둑을 더 높임`,
       guardStone: (n) => `${n}: 강둑에 돌을 쌓음`, guardWattle: (n) => `${n}: 강둑에 버들 말뚝을 박음`,
+      woodlot: (n) => `${n}: 마을 숲을 정함`, peat: (n) => `${n}: 이탄을 캐기 시작함`, stoneHouses: (n) => `${n}: 돌집을 짓기 시작함`,
+      plant: (n) => `${n}: 나무를 심음`, fire: (n) => `${n} 근처에 산불`,
     },
     stone: '돌', rain: '비', tree: '나무', spring: '샘',
     climateName: { dry: '기후: 건조', temperate: '기후: 온대', wet: '기후: 습윤' },
@@ -46,6 +48,8 @@ export const TEXT = {
       tower: (n) => `${n} raised a tower: a town now`,
       levee: (n) => `${n} built a levee`, leveeUp: (n) => `${n} raised its levee`,
       guardStone: (n) => `${n} faced its riverbank with stone`, guardWattle: (n) => `${n} staked its riverbank with willow`,
+      woodlot: (n) => `${n} set a common wood aside`, peat: (n) => `${n} began cutting peat`, stoneHouses: (n) => `${n} began building in stone`,
+      plant: (n) => `${n} planted trees`, fire: (n) => `Wildfire near ${n}`,
     },
     stone: 'Stone', rain: 'Rain', tree: 'Tree', spring: 'Spring',
     climateName: { dry: 'Climate: dry', temperate: 'Climate: temperate', wet: 'Climate: wet' },
@@ -92,6 +96,11 @@ export function storyLine(lang, e) {
       case 'moved': return 'The water took its ground; it moved to drier land';
       case 'levee': return 'Built a levee along the river';
       case 'leveeUp': return 'The water came over the levee; raised it higher';
+      case 'woodlot': return 'Firewood ran short; set a common wood aside, cut in turn';
+      case 'peat': return 'Firewood ran short; began cutting peat from the bog';
+      case 'stoneHouses': return 'Firewood ran short; began building in stone';
+      case 'plant': return 'Planted young trees on open ground';
+      case 'fire': return 'A wildfire ran through the woods nearby';
       case 'guardStone': return 'Faced its riverbank with stone to hold the river';
       case 'guardWattle': return 'Staked its riverbank with wattle and willow to hold the river';
       case 'weir': return 'Dammed a stream for a pond';
@@ -120,6 +129,11 @@ export function storyLine(lang, e) {
     case 'moved': return '물에 잠겨 마른 땅으로 옮김';
     case 'levee': return '강가에 둑을 쌓음';
     case 'leveeUp': return '물이 둑을 넘어 둑을 더 높임';
+    case 'woodlot': return '땔감이 모자라 마을 숲을 정해 돌려 가며 벰';
+    case 'peat': return '땔감이 모자라 늪에서 이탄을 캐 땔감으로 씀';
+    case 'stoneHouses': return '땔감이 모자라 돌로 집을 짓기 시작함';
+    case 'plant': return '빈 땅에 어린나무를 심음';
+    case 'fire': return '근처 숲에 산불이 남';
     case 'guardStone': return '강둑에 돌을 쌓아 물길을 붙잡음';
     case 'guardWattle': return '강둑에 버들 말뚝과 섶을 엮어 물길을 붙잡음';
     case 'weir': return '개울을 막아 보를 만듦';

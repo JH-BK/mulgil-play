@@ -61,7 +61,7 @@ function gridTexture() {
   t.needsUpdate = true;
   return t;
 }
-const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture(), lake: gridTexture() };
+const tex = { H: gridTexture(), D: gridTexture(), F: gridTexture(), T: gridTexture(), field: gridTexture(), works: gridTexture(), snow: gridTexture(), trace: gridTexture(), dep: gridTexture(), vis: gridTexture(), spd: gridTexture(), lake: gridTexture() };
 function setGrid(t, data) { t.image.data.set(data); t.needsUpdate = true; }
 // rivers as smooth ribbons (natural look; see drawRivers), or ?rivers=grid for the older drawing
 // straight from the grid of cells
@@ -69,7 +69,7 @@ const RIVER_LINES = params.get('rivers') !== 'grid';
 const blankTex = new THREE.DataTexture(new Uint8Array(4), 1, 1); blankTex.needsUpdate = true;
 const gridUniforms = {
   tRiver: { value: blankTex },
-  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works }, tTrace: { value: tex.trace },
+  tH: { value: tex.H }, tSoil: { value: tex.D }, tFert: { value: tex.F }, tTree: { value: tex.T }, tField: { value: tex.field }, tWorks: { value: tex.works }, tSnow: { value: tex.snow }, tTrace: { value: tex.trace },
   tDep: { value: tex.dep }, tVis: { value: tex.vis }, tSpd: { value: tex.spd },
   uN: { value: N }, uC: { value: C }, uTop: { value: TOP }, uDetail: { value: 0.35 * N / 192 },
 };
@@ -119,7 +119,7 @@ const VIS_CR = `
   }
 `;
 const GRID = NOISE + `
-  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tTrace, tDep, tVis, tSpd;
+  uniform sampler2D tH, tSoil, tFert, tTree, tField, tWorks, tTrace, tDep, tVis, tSpd, tSnow;
   uniform float uN, uC, uTop, uDetail;
   float fetchG(sampler2D t, ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(int(uN) - 1)), 0).r; }
   float lin(sampler2D t, vec2 g) {
@@ -158,7 +158,7 @@ const GRID = NOISE + `
   }`;
 // Both looks share these vertex shaders; only the colouring differs.
 const TERRAIN_VS = GRID + `
-  varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
+  varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist, vSnow; varying vec3 vN; varying vec2 vXZ;
   void main() {
     vec2 g = position.xz + uC;
     // cavity: how far this point lies below the ground about two cells around it
@@ -168,6 +168,7 @@ const TERRAIN_VS = GRID + `
     vTree = lin(tTree, g);
     vTrace = lin(tTrace, g);
     vWorks = lin(tWorks, g);
+    vSnow = lin(tSnow, g) * 192.0 / uN;   // snow lying, as water (reference-grid height units)
     vField = lin(tField, g);
     vWet = lin(tVis, g);
     float soil, fert;
@@ -294,7 +295,7 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       vec2 g = xz + uC;
       return vec2(hAt(g + vec2(2.0, 0.0)) - hAt(g - vec2(2.0, 0.0)), hAt(g + vec2(0.0, 2.0)) - hAt(g - vec2(0.0, 2.0))) * 0.25;
     }
-    varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist; varying vec3 vN; varying vec2 vXZ;
+    varying float vH, vSoil, vFert, vTree, vWet, vField, vWorks, vTrace, vCav, vDist, vSnow; varying vec3 vN; varying vec2 vXZ;
     void main() {
       // wet ground: standing water from the grid, running water from the river ribbons
       float wetAll = max(vWet, texture2D(tRiver, (vXZ + uC) / (uN - 1.0)).a * 0.25);
@@ -381,7 +382,8 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       rk = max(rk, (1.0 - smoothstep(0.012, 0.04, vSoil)) * 0.85);
       rk = max(rk, smoothstep(0.7, 0.92, t) * 0.6);
       col = mix(col, rock * (0.88 + nz * 0.24), rk);
-      float sn = smoothstep(uSnow, uSnow + 0.05, t + (nz - 0.5) * 0.08) * (1.0 - smoothstep(0.42, 0.62, slope));
+      // snow where the core has snow lying (SN), thin at its edges, with rock showing on steep faces
+      float sn = smoothstep(0.002, 0.012, vSnow * (0.75 + 0.5 * nz)) * (1.0 - smoothstep(0.5, 0.78, slope));
       col = mix(col, snow, sn);
       // an old river course the water has left: a darker, damp-meadow strip
       float old = smoothstep(0.12, 0.6, vTrace) * (1.0 - smoothstep(0.02, 0.12, wetAll));
@@ -2148,6 +2150,16 @@ function useTerrain(t) {
   groundH = t.H; groundD = t.D; groundSafe = t.safe;
   buildSkirt(t.H);
   setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T);
+  if (t.SN) {
+    // snow drawn a little blurred (two passes of 1-2-1 each way), so its edge is a soft curve
+    // instead of the grid's steps
+    const a = t.SN.slice(), b = new Float32Array(a.length);
+    for (let pass = 0; pass < 2; pass++) {
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const i = y * N + x; b[i] = (a[x > 0 ? i - 1 : i] + 2 * a[i] + a[x < N - 1 ? i + 1 : i]) * 0.25; }
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const i = y * N + x; a[i] = (b[y > 0 ? i - N : i] + 2 * b[i] + b[y < N - 1 ? i + N : i]) * 0.25; }
+    }
+    setGrid(tex.snow, a);
+  }
   // faced banks (works 3 stone, 4 wattle) go to their own pictures; works keeps levees and weirs
   paintLevees(t.works); buildWeirs(t.works);
   const wk = t.works.slice();
@@ -2356,7 +2368,7 @@ function stepFlight(now) {
 }
 
 // ---- notices: a line at the top when something happens; a tap goes there ----
-const NOTICE = new Set(['found', 'flood', 'ruin', 'damBreak', 'hall', 'harbor', 'mill', 'palisade', 'granary', 'tower', 'levee', 'leveeUp', 'guardStone', 'guardWattle']);
+const NOTICE = new Set(['found', 'flood', 'ruin', 'damBreak', 'hall', 'harbor', 'mill', 'palisade', 'granary', 'tower', 'levee', 'leveeUp', 'guardStone', 'guardWattle', 'woodlot', 'peat', 'stoneHouses', 'plant', 'fire']);
 function notify(events) {
   for (const e of events) {
     if (!NOTICE.has(e.kind)) continue;
