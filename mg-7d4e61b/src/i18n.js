@@ -4,8 +4,9 @@ export const TEXT = {
   ko: {
     title: '이름 미정', pageTitle: '이름 미정',
     description: '산맥 위에 물이 흐르고 마을이 자라는 시뮬레이션',
-    hint: '도구를 고르고 땅을 톡 · 마을을 누르면 마을 이야기',
+    hint: '땅을 톡 하면 그 자리에 비 · 마을을 누르면 마을 이야기',
     stone: '돌', rain: '비', tree: '나무', spring: '샘',
+    climateName: { dry: '기후: 건조', temperate: '기후: 온대', wet: '기후: 습윤' },
     fast: '빠르게', regen: '새 지형', toSim: '시뮬레이션', toNatural: '자연', lang: 'EN',
     touches: '손길: 10년에 하나씩 차올라요', close: '닫기',
     // the slow climate, named by whichever swing stands out most right now
@@ -13,6 +14,7 @@ export const TEXT = {
     clock: (y, s) => `${y}년 · ${s}`,
     clockVillages: (y, s, n, p) => `${y}년 · ${s}\n마을 ${n}곳 ${p}명`,
     computing: (y) => `${y}년까지 계산 중`,
+    loading: '불러오는 중',
     noCore: '이 브라우저에서는 시뮬레이션을 불러오지 못했어요',
     meaning: (m) => `이름 풀이: ${m}`,
     now: (pop, peak, cap) => `${pop}명 · 가장 많을 때 ${peak}명 · 땅이 먹여 살릴 수 있는 수 ${cap}명`,
@@ -24,14 +26,16 @@ export const TEXT = {
   en: {
     title: 'Untitled', pageTitle: 'Untitled',
     description: 'Water runs down a mountain range and villages grow along it',
-    hint: 'Pick a tool and tap the ground · tap a village for its story',
+    hint: 'Tap the ground to call rain there · tap a village for its story',
     stone: 'Stone', rain: 'Rain', tree: 'Tree', spring: 'Spring',
+    climateName: { dry: 'Climate: dry', temperate: 'Climate: temperate', wet: 'Climate: wet' },
     fast: 'Faster', regen: 'New land', toSim: 'Simulation', toNatural: 'Natural', lang: '한',
     touches: 'Touches: one comes back every 10 years', close: 'Close',
     climate: (wet, warm) => spellName(wet, warm, ['Wet years', 'Dry years', 'Warm years', 'Cold years', 'Mild years']),
     clock: (y, s) => `Year ${y} · ${s}`,
     clockVillages: (y, s, n, p) => `Year ${y} · ${s}\n${n} villages · ${p} people`, // two lines: too long for one on a phone
     computing: (y) => `Computing to year ${y}`,
+    loading: 'Loading',
     noCore: 'The simulation could not be loaded in this browser',
     meaning: (m) => m,
     now: (pop, peak, cap) => `${pop} people · peak ${peak} · the land can feed ${cap}`,

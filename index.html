@@ -10,6 +10,14 @@
   html, body { margin: 0; height: 100%; background: #040a18; overflow: hidden; touch-action: none;
     font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; color: #cfe6ff; }
   #stage, canvas { position: fixed; inset: 0; display: block; }
+  /* the loading screen: over everything until the first whole picture is drawn */
+  #loading { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 14px; background: linear-gradient(#cfe1ea, #eef2ee); color: #3c5560;
+    font: 15px/1.4 system-ui, -apple-system, sans-serif; transition: opacity 0.6s ease; }
+  #loading.done { opacity: 0; pointer-events: none; }
+  #loading .spin { width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(60, 85, 96, 0.2);
+    border-top-color: #3c5560; animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   #title { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 18px; font-size: 20px;
     letter-spacing: 0.3em; font-weight: 600; color: #e6f4ff; pointer-events: none; }
   #clock { position: fixed; top: max(16px, env(safe-area-inset-top)); right: 18px; font-size: 15px;
@@ -68,14 +76,15 @@
   body.clean #title, body.clean #hint, body.clean #bar, body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-2ecb5e0/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-2ecb5e0/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-7d4e61b/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-7d4e61b/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
+<div id="loading"><div class="spin"></div><div id="loadingText" data-t="loading">불러오는 중</div></div>
 <div id="stage"></div>
 <div id="title" data-t="title">이름 미정</div>
 <div id="clock"></div>
-<div id="hint" data-t="hint">도구를 고르고 땅을 톡 · 마을을 누르면 마을 이야기</div>
+<div id="hint" data-t="hint">땅을 톡 하면 그 자리에 비 · 마을을 누르면 마을 이야기</div>
 <div id="story" hidden>
   <button id="storyClose" aria-label="닫기" data-t-label="close">×</button>
   <div id="storyName"></div>
@@ -86,17 +95,15 @@
 </div>
 <div id="tools">
   <span id="touches" title="손길: 10년에 하나씩 차올라요" data-t-title="touches"></span>
-  <button data-tool="stone" class="on" data-t="stone">돌</button>
-  <button data-tool="rain" data-t="rain">비</button>
-  <button data-tool="tree" data-t="tree">나무</button>
-  <button data-tool="spring" data-t="spring">샘</button>
+  <button data-tool="rain" class="on" data-t="rain">비</button>
 </div>
 <div id="bar">
   <button id="look">시뮬레이션</button>
   <button id="fast" data-t="fast">빠르게</button>
   <button id="regen" data-t="regen">새 지형</button>
+  <button id="climate">온대</button>
   <button id="lang" class="small" data-t="lang">EN</button>
 </div>
-<script type="module" src="./mg-2ecb5e0/src/main.js"></script>
+<script type="module" src="./mg-7d4e61b/src/main.js"></script>
 </body>
 </html>

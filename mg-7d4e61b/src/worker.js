@@ -66,6 +66,7 @@ function wasmEngine(seed) {
     clearDirty: () => { M._mg_terrain_dirty(c, 1); },
     touch: (tool, x, y) => M._mg_touch(c, TOOLS[tool] ?? 3, x, y),
     demo: (k) => M._mg_demo(c, k),
+    climate: (s) => M._mg_set_climate(c, s),
     free: () => M._mg_free(c),
   };
 }
@@ -120,10 +121,12 @@ function loop() {
   if (simClock < due) soon(); else setTimeout(loop, 4);
 }
 
+let climate = 1;   // rain relative to temperate (see World::setClimate)
 function startWorld(seed, years) {
   running = false;
   if (eng) eng.free();
   eng = wasmEngine(seed);
+  eng.climate(climate);
   stepCount = 0;
   lastTerrainSent = -1;
   // Running ahead (?years) uses twice the time step: it stays stable, and after 60 years the
@@ -162,6 +165,7 @@ onmessage = async (e) => {
   if (m.type === 'init') {
     N = m.N;
     if (m.perf) perf = { t: performance.now(), steps: 0, busy: 0, snapMs: 0, snaps: 0 };
+    climate = m.climate || 1;
     try { await loadCore(m.noSimd); } catch (err) { postMessage({ type: 'fail', text: String(err) }); return; }
     startWorld(m.seed, m.years || 0);
     for (const q of queued) onmessage({ data: q });
@@ -184,6 +188,7 @@ onmessage = async (e) => {
     else if (r === 0) lastTerrainSent = -1e9; // show a new stone at once
   }
   else if (m.type === 'select') selected = m.id || 0;
+  else if (m.type === 'climate') { climate = m.scale; eng.climate(climate); }
   else if (m.type === 'demo') eng.demo(m.count);
 };
 let queued = [];

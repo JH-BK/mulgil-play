@@ -281,11 +281,11 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
   uniforms: {
     ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
     uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N },
-    tObjShadow: { value: null }, tRoad: { value: null }, ...cloudUniforms,
+    tObjShadow: { value: null }, tRoad: { value: null }, ...cloudUniforms, uDry: { value: 0 },
   },
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + CLOUD_FN + `
-    uniform float uMaxH, uSnow, uScale, uN, uC; uniform vec3 uLight, uSky; uniform vec2 uFog;
+    uniform float uMaxH, uSnow, uScale, uN, uC, uDry; uniform vec3 uLight, uSky; uniform vec2 uFog;
     uniform sampler2D tObjShadow, tRoad, tH, tRiver;
     // the slope of the ground (uphill, rise per cell) at a world point, over four cells
     float hAt(vec2 g) { return texelFetch(tH, ivec2(clamp(g, vec2(0.0), vec2(uN - 1.0))), 0).r; }
@@ -313,8 +313,9 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       n = normalize(n + vec3(c0 - cx, 0.0, c0 - cz) * 0.1 * canopy * near);
       vec2 q = vXZ * uScale;
       float nz = vnoise(q * 0.12) * 0.6 + vnoise(q * 0.5) * 0.4;
-      vec3 meadow = vec3(0.70, 0.80, 0.50), lush = vec3(0.50, 0.72, 0.36);
-      vec3 forest = vec3(0.47, 0.65, 0.39), alpine = vec3(0.63, 0.66, 0.52);
+      // a dry climate turns the grass to straw and the woods a duller olive
+      vec3 meadow = mix(vec3(0.70, 0.80, 0.50), vec3(0.80, 0.76, 0.52), uDry), lush = mix(vec3(0.50, 0.72, 0.36), vec3(0.62, 0.68, 0.4), uDry);
+      vec3 forest = mix(vec3(0.47, 0.65, 0.39), vec3(0.5, 0.58, 0.38), uDry), alpine = mix(vec3(0.63, 0.66, 0.52), vec3(0.7, 0.66, 0.52), uDry);
       vec3 rock = vec3(0.60, 0.57, 0.52), snow = vec3(0.97, 0.98, 1.0);
       // open ground: meadow low down, alpine grass higher; fresh flood silt is lusher
       vec3 col = mix(meadow, alpine, smoothstep(0.45, 0.7, t + (nz - 0.5) * 0.08));
@@ -494,7 +495,7 @@ const naturalWaterMat = new THREE.ShaderMaterial({
 // blended into the last (30% at a time, about seven times a second), so a river that shifts glides
 // instead of jumping a cell at a time, and joined pieces never part: a line is one stroke.
 const RIVER_S = Math.min(1024, 4 * N);
-const RIVER_SHOW = +(params.get('rivershow') || 0.05);   // flow from which a channel is drawn
+const RIVER_SHOW = +(params.get('rivershow') || 0.035);   // flow from which a channel is drawn
 const riverFresh = document.createElement('canvas'), riverAcc = document.createElement('canvas');
 riverFresh.width = riverFresh.height = riverAcc.width = riverAcc.height = RIVER_S;
 const riverFreshCtx = riverFresh.getContext('2d'), riverAccCtx = riverAcc.getContext('2d');
@@ -536,7 +537,7 @@ function drawRivers(L) {
       // after rain a river runs higher and wider for a while, and brown with mud when it is in
       // spate (the swell: its flow over the last weeks against its ten-year flow)
       const swell = (pts[i][3] + pts[i + 1][3]) / 2;
-      const w = Math.min(3, Math.max(0.4, 0.35 * Math.sqrt(q / 0.025))) * k * Math.min(2, Math.max(0.75, swell));   // cells
+      const w = Math.min(2.3, Math.max(0.3, 0.28 * Math.sqrt(q / 0.025))) * k * Math.min(1.6, Math.max(0.8, swell));   // cells
       const wb = Math.round(w * sc * 2) / 2, db = Math.round(Math.sqrt(Math.min(q * swell, 0.5) / 0.5) * 8);
       const tb = Math.round(Math.min(1, Math.max(0, (swell - 1.3) / 0.9)) * 4);
       const key = wb * 1000 + db * 10 + tb;
@@ -1996,6 +1997,7 @@ let pending = null;                     // newest snapshot not yet drawn
 let springsKey = '';
 
 function useTerrain(t) {
+  haveGround = true;
   groundH = t.H; groundD = t.D; groundSafe = t.safe;
   buildSkirt(t.H);
   setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T); setGrid(tex.works, t.works);
@@ -2003,6 +2005,7 @@ function useTerrain(t) {
 
 function useSnapshot(m) {
   const b = m.b;
+  haveWater = true;
   setGrid(tex.dep, b.dep); setGrid(tex.vis, b.vis); setGrid(tex.spd, b.spd); setGrid(tex.trace, b.trace); setGrid(tex.lake, b.lake);
   if (RIVER_LINES && look === 'natural' && (riverTick++ % 4 === 0 || riverFirst)) {
     const r0 = performance.now();
@@ -2047,6 +2050,7 @@ function useSnapshot(m) {
 worker.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'world') {
+    haveWater = false;   // pictures of the old map still on their way do not count
     if (params.has('perf')) console.log('engine', m.engine);
     seed = m.seed;
     useTerrain(m.terrain);
@@ -2055,9 +2059,9 @@ worker.onmessage = (e) => {
     history.replaceState(null, '', u);
   } else if (m.type === 'terrain') useTerrain(m.terrain);
   else if (m.type === 'perf') console.log(m.text);
-  else if (m.type === 'fail') { ui.clock.textContent = T.noCore; console.error(m.text); }
+  else if (m.type === 'fail') { ui.clock.textContent = T.noCore; loadingText.textContent = T.noCore; loadingEl.querySelector('.spin').remove(); console.error(m.text); }
   else if (m.type === 'nope') nope();
-  else if (m.type === 'progress') { ui.clock.textContent = T.computing(m.year); computing = true; }
+  else if (m.type === 'progress') { ui.clock.textContent = T.computing(m.year); loadingText.textContent = T.computing(m.year); computing = true; }
   else if (m.type === 'snap') {
     computing = false;
     if (pending) worker.postMessage({ type: 'want', b: pending.b }); // drop an undrawn picture
@@ -2099,6 +2103,7 @@ function rebuildSprings(list, stones = []) {
 const ui = {
   fast: document.getElementById('fast'),
   regen: document.getElementById('regen'),
+  climate: document.getElementById('climate'),
   clock: document.getElementById('clock'),
   touches: document.getElementById('touches'),
   look: document.getElementById('look'),
@@ -2174,7 +2179,7 @@ function villageAt(cx, cy) {
 }
 
 // ---- light touches: pick a tool, then tap the ground ----
-let tool = 'stone';
+let tool = 'rain';   // the one touch left: call rain (stone, trees and springs were taken out)
 const toolButtons = [...document.querySelectorAll('#tools button')];
 for (const b of toolButtons) b.onclick = () => {
   tool = b.dataset.tool;
@@ -2237,6 +2242,7 @@ function applyLang(l) {
   for (const el of document.querySelectorAll('[data-t-title]')) el.title = T[el.dataset.tTitle];
   for (const el of document.querySelectorAll('[data-t-label]')) el.setAttribute('aria-label', T[el.dataset.tLabel]);
   ui.look.textContent = T[looks[look].label];
+  try { showClimate(); } catch {}   // (before the climate is set up at start, the button is labelled then)
   storyKey = '';                    // redraw an open story in the new language
   try { localStorage.setItem('lang', l); } catch {}
 }
@@ -2246,7 +2252,16 @@ ui.fast.onclick = () => {
   ui.fast.classList.toggle('on');
   worker.postMessage({ type: 'fast', on: ui.fast.classList.contains('on') });
 };
-ui.regen.onclick = () => worker.postMessage({ type: 'new', seed: Math.floor(Math.random() * 1e6) });
+ui.regen.onclick = () => {
+  // a new map: the loading screen again until its first whole picture is up
+  haveGround = false; haveWater = false; readyFrames = 0;
+  loadingText.textContent = T.loading;
+  loadingEl.style.transition = 'none';             // cover at once; only the fading out is gradual
+  loadingEl.classList.remove('done');
+  void loadingEl.offsetWidth;
+  loadingEl.style.transition = '';
+  worker.postMessage({ type: 'new', seed: Math.floor(Math.random() * 1e6) });
+};
 
 // A short tap (not a drag) places a spring; tapping an existing spring removes it.
 const raycaster = new THREE.Raycaster();
@@ -2346,7 +2361,23 @@ if (params.has('zoom')) {
 if (params.has('clean')) document.body.classList.add('clean');
 
 // ?years=30 runs 30 years before showing; ?demo=3 puts 3 springs on high ground.
-worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0), perf: params.has('perf'), noSimd: params.has('nosimd') });   // ?nosimd: the build for browsers without SIMD
+// the climate: dry, temperate or wet (?climate=, or the button; kept for next time)
+const CLIMATES = { dry: 0.55, temperate: 1, wet: 1.65 };
+let climateName = params.get('climate') || (() => { try { return localStorage.getItem('climate'); } catch { return null; } })() || 'temperate';
+if (!CLIMATES[climateName]) climateName = 'temperate';
+function showClimate() {
+  ui.climate.textContent = T.climateName[climateName];
+  naturalTerrainMat.uniforms.uDry.value = climateName === 'dry' ? 1 : 0;
+}
+ui.climate.onclick = () => {
+  const order = ['temperate', 'dry', 'wet'];
+  climateName = order[(order.indexOf(climateName) + 1) % order.length];
+  try { localStorage.setItem('climate', climateName); } catch {}
+  showClimate();
+  worker.postMessage({ type: 'climate', scale: CLIMATES[climateName] });
+};
+showClimate();
+worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0), perf: params.has('perf'), noSimd: params.has('nosimd'), climate: CLIMATES[climateName] });   // ?nosimd: the build for browsers without SIMD
 if (params.has('demo')) {
   worker.postMessage({ type: 'demo', count: +params.get('demo') || 3 });
   ui.hint.classList.add('gone');
@@ -2356,6 +2387,11 @@ if (params.has('demo')) {
 const perf = params.has('perf') ? { t: performance.now(), frames: 0, year: 0 } : null;
 let frame = 0;
 let lastNow = 0, computing = false;
+// The loading screen stays until the first whole picture is up: the ground from the core, the
+// first picture of the water (and the rivers painted from it), and two frames drawn with them,
+// so the base never shows before the land.
+const loadingEl = document.getElementById('loading'), loadingText = document.getElementById('loadingText');
+let haveGround = false, haveWater = false, readyFrames = 0;
 renderer.setAnimationLoop((now) => {
   const t0 = performance.now();
   // the weather keeps pace with the game: three times as fast when it runs faster
@@ -2388,6 +2424,7 @@ renderer.setAnimationLoop((now) => {
   // second only, so the screen does not take time from the computation
   if (!computing || frame % 15 === 0) renderer.render(scene, camera);
   frame++;
+  if (readyFrames < 2 && haveGround && haveWater && !computing && ++readyFrames === 2) loadingEl.classList.add('done');
   if (perf) {
     perf.frames++;
     perf.snapMs = (perf.snapMs || 0) + (t1 - t0);
