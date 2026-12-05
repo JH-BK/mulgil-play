@@ -67,15 +67,26 @@ function wasmEngine(seed) {
     touch: (tool, x, y) => M._mg_touch(c, TOOLS[tool] ?? 3, x, y),
     demo: (k) => M._mg_demo(c, k),
     climate: (s) => M._mg_set_climate(c, s),
+    events: () => JSON.parse(M.UTF8ToString(M._mg_events(c))),
     free: () => M._mg_free(c),
   };
 }
 
 let selected = 0;          // the picked village, whose story goes with every picture
+let seenEvents = null;
+let paused = false;
 function snapshot() {
   const b = buffers();
   eng.prepare(b);
   const msg = { type: 'snap', b, ...eng.state(selected) };
+  // events new since the last picture (the core keeps its latest 30), for the page's notices
+  const fresh = [], all = eng.events();
+  if (!seenEvents) seenEvents = new Set(all.map(([year, kind, id]) => `${year}:${kind}:${id}`));   // a new world: what came before is not news
+  for (const [year, kind, id] of all) {
+    const key = `${year}:${kind}:${id}`;
+    if (!seenEvents.has(key)) { seenEvents.add(key); fresh.push({ year, kind, id }); }
+  }
+  msg.events = fresh;
   if (!selected) msg.story = null;
   const transfer = [b.dep.buffer, b.vis.buffer, b.spd.buffer, b.trace.buffer, b.lake.buffer, b.lines.buffer];
   // The ground changes slowly: send it about twice a second when it has changed.
@@ -90,7 +101,7 @@ function snapshot() {
 
 
 function loop() {
-  if (!running) return;
+  if (!running || paused) return;
   const now = performance.now();
   const rate = RATE * (fast ? 3 : 1);
   const due = ((now - wallStart) / 1000) * rate;
@@ -127,6 +138,7 @@ function startWorld(seed, years) {
   if (eng) eng.free();
   eng = wasmEngine(seed);
   eng.climate(climate);
+  seenEvents = null;
   stepCount = 0;
   lastTerrainSent = -1;
   // Running ahead (?years) uses twice the time step: it stays stable, and after 60 years the
@@ -189,6 +201,11 @@ onmessage = async (e) => {
   }
   else if (m.type === 'select') selected = m.id || 0;
   else if (m.type === 'climate') { climate = m.scale; eng.climate(climate); }
+  else if (m.type === 'pause') {
+    // hold the clock still; on resuming, carry on from where it stood
+    paused = m.on;
+    if (!paused && running) { wallStart = performance.now() - (simClock / (RATE * (fast ? 3 : 1))) * 1000; loop(); }
+  }
   else if (m.type === 'demo') eng.demo(m.count);
 };
 let queued = [];

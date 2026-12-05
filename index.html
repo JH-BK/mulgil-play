@@ -18,38 +18,61 @@
   #loading .spin { width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(60, 85, 96, 0.2);
     border-top-color: #3c5560; animation: spin 0.9s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  #title { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 18px; font-size: 20px;
-    letter-spacing: 0.3em; font-weight: 600; color: #e6f4ff; pointer-events: none; }
   #clock { position: fixed; top: max(16px, env(safe-area-inset-top)); right: 18px; font-size: 15px;
     color: #a9cdf5; letter-spacing: 0.08em; pointer-events: none; font-variant-numeric: tabular-nums; }
-  html[lang="en"] #title { letter-spacing: 0.12em; }
-  #clock { white-space: pre-line; text-align: right; line-height: 1.4; }
-  #hint { top: max(66px, calc(env(safe-area-inset-top) + 52px)) !important; }
-  #hint { position: fixed; top: max(48px, calc(env(safe-area-inset-top) + 34px)); left: 18px; right: 18px;
-    font-size: 13px; color: #8fb6e6; pointer-events: none; transition: opacity 0.8s; }
-  #hint.gone { opacity: 0; }
-  #bar { position: fixed; left: 0; right: 0; bottom: max(14px, env(safe-area-inset-bottom));
-    display: flex; gap: 8px; justify-content: center; padding: 0 12px; }
-  #bar button { flex: 0 1 92px; padding: 10px 0; border-radius: 22px; border: 1px solid #2c4f86;
-    background: rgba(8, 20, 46, 0.78); color: #9cc0ee; font: inherit; font-size: 14px; cursor: pointer;
-    -webkit-tap-highlight-color: transparent; }
-  #bar button.on { background: rgba(60, 140, 230, 0.35); border-color: #7cc4ff; color: #eaf6ff; }
-  #bar button:active { transform: scale(0.96); }
-  #bar button.small { flex: 0 0 44px; }
-  #tools { position: fixed; left: 0; right: 0; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px);
-    display: flex; gap: 6px; justify-content: center; align-items: center; padding: 0 12px; }
-  #tools button { white-space: nowrap; min-width: 46px; height: 46px; padding: 0 8px; border-radius: 50%; border: 1px solid #2c4f86;
-    background: rgba(8, 20, 46, 0.7); color: #9cc0ee; font: inherit; font-size: 15px; cursor: pointer;
-    -webkit-tap-highlight-color: transparent; }
-  #tools button.on { background: rgba(60, 140, 230, 0.4); border-color: #7cc4ff; color: #eaf6ff; }
-  #touches { min-width: 58px; font-size: 15px; letter-spacing: 0.15em; color: #9cc0ee; text-align: right; margin-right: 6px; }
+  #clock { white-space: pre-line; text-align: right; line-height: 1.4; padding: 6px 12px; border-radius: 14px;
+    background: var(--panel); border: 1px solid var(--line); color: var(--ink) !important; font-size: 13px; letter-spacing: 0.04em; }
+  /* the dock at the bottom: speed, rain, menu */
+  #dock { position: fixed; left: 0; right: 0; bottom: max(14px, env(safe-area-inset-bottom)); display: flex;
+    gap: 10px; justify-content: center; align-items: center; padding: 0 12px; }
+  .pill { display: flex; align-items: center; border-radius: 24px; border: 1px solid var(--line);
+    background: var(--panel); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent; cursor: pointer; }
+  #speed button { width: 44px; height: 44px; border: 0; background: none; border-radius: 22px; font-size: 15px; color: var(--ink2); }
+  #speed button.on { background: var(--on); color: var(--ink); }
+  #rainBtn { height: 46px; padding: 0 16px 0 14px; gap: 8px; font-size: 15px; color: var(--ink); }
+  #rainBtn.on { background: var(--on); border-color: var(--online); box-shadow: 0 0 0 3px var(--ring); }
+  #rainBtn .ico { font-size: 17px; }
+  #touches { letter-spacing: 0.12em; font-size: 13px; color: var(--ink2); }
   #touches.nope { animation: nope 0.4s; }
   @keyframes nope { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
-  body[data-look="natural"] #tools button { background: rgba(255, 255, 255, 0.72); border-color: #a9c0ab; color: #2d4a38; }
-  body[data-look="natural"] #tools button.on { background: rgba(140, 185, 130, 0.5); border-color: #6f9a6c; color: #1d3326; }
-  body[data-look="natural"] #touches { color: #2d4a38; }
-  body.clean #tools { display: none; }
-  #story { position: fixed; left: 12px; right: 12px; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 112px);
+  #menuBtn { width: 46px; height: 46px; justify-content: center; font-size: 20px; color: var(--ink); }
+  #menuBtn.on { background: var(--on); }
+  #dock button:active { transform: scale(0.95); }
+  /* the menu: climate, look, language, view, new terrain */
+  #menu { position: fixed; right: max(12px, calc(50% - 200px)); bottom: calc(max(14px, env(safe-area-inset-bottom)) + 60px);
+    width: min(300px, calc(100% - 24px)); padding: 12px; border-radius: 16px; border: 1px solid var(--line);
+    background: var(--panelSolid); color: var(--ink); font-size: 14px; display: grid; gap: 10px; z-index: 20; }
+  #menu[hidden] { display: none; }
+  #menu .row { display: grid; gap: 6px; }
+  #menu .label { font-size: 12px; color: var(--ink2); }
+  #menu .seg { display: flex; gap: 4px; }
+  #menu .seg button, #menu .wide { flex: 1; padding: 9px 4px; border-radius: 10px; border: 1px solid var(--line); background: none; }
+  #menu .seg button.on { background: var(--on); border-color: var(--online); }
+  #menu .wide.warn { border-color: #c98a5a; color: #9b4f1e; }
+  /* notices of what happens, at the top */
+  #toasts { position: fixed; top: calc(max(14px, env(safe-area-inset-top)) + 34px); left: 50%; transform: translateX(-50%);
+    display: grid; gap: 6px; justify-items: center; z-index: 15; pointer-events: none; width: min(420px, calc(100% - 24px)); }
+  .toast { pointer-events: auto; padding: 7px 14px; border-radius: 18px; border: 1px solid var(--line);
+    background: var(--panelSolid); color: var(--ink); font-size: 13px; cursor: pointer; animation: tin 0.35s ease;
+    transition: opacity 0.5s; max-width: 100%; }
+  .toast b { font-weight: 600; margin-right: 6px; font-variant-numeric: tabular-nums; color: var(--ink2); }
+  .toast.out { opacity: 0; }
+  @keyframes tin { from { opacity: 0; transform: translateY(-6px); } }
+  /* village name tags */
+  #tags { position: fixed; inset: 0; pointer-events: none; z-index: 5; overflow: hidden; }
+  .tag { position: absolute; transform: translate(-50%, -100%); padding: 2px 8px; border-radius: 10px; font-size: 12px;
+    white-space: nowrap; background: var(--tag); color: var(--ink); border: 1px solid var(--line); pointer-events: auto; cursor: pointer;
+    transition: opacity 0.3s; }
+  .tag small { color: var(--ink2); margin-left: 4px; }
+  /* colours: the night look by default, the day (natural) look below */
+  body { --panel: rgba(8, 20, 46, 0.72); --panelSolid: rgba(10, 22, 48, 0.94); --line: #2c4f86; --ink: #e2f0ff; --ink2: #8fb6e6;
+    --on: rgba(60, 140, 230, 0.35); --online: #7cc4ff; --ring: rgba(124, 196, 255, 0.25); --tag: rgba(8, 20, 46, 0.7); }
+  body[data-look="natural"] { --panel: rgba(255, 255, 255, 0.7); --panelSolid: rgba(252, 252, 248, 0.96); --line: #b6c9b4;
+    --ink: #1f3a2a; --ink2: #5a7564; --on: rgba(140, 185, 130, 0.45); --online: #6f9a6c; --ring: rgba(111, 154, 108, 0.25);
+    --tag: rgba(255, 255, 252, 0.82); }
+  body.clean #dock, body.clean #menu, body.clean #toasts, body.clean #tags { display: none; }
+  #story { position: fixed; left: 12px; right: 12px; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 64px); z-index: 10;
     max-width: 420px; margin: 0 auto; padding: 14px 16px 12px; border-radius: 14px;
     background: rgba(8, 20, 46, 0.88); border: 1px solid #2c4f86; color: #cfe6ff; font-size: 13px; line-height: 1.5;
     max-height: 42vh; overflow: auto; }
@@ -68,23 +91,17 @@
   body.clean #story { display: none; }
   /* natural look: light sky behind a transparent canvas, dark text */
   body[data-look="natural"] { background: linear-gradient(#b8d3e3 0%, #dce9ef 55%, #eef0ea 100%); color: #26402f; }
-  body[data-look="natural"] #title { color: #1f3a2a; }
-  body[data-look="natural"] #hint { color: #3f5d4b; }
   body[data-look="natural"] #clock { color: #2c4a3a; }
-  body[data-look="natural"] #bar button { background: rgba(255, 255, 255, 0.72); border-color: #a9c0ab; color: #2d4a38; }
-  body[data-look="natural"] #bar button.on { background: rgba(140, 185, 130, 0.45); border-color: #6f9a6c; color: #1d3326; }
-  body.clean #title, body.clean #hint, body.clean #bar, body.clean #clock { display: none; }
+  body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-7d4e61b/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-7d4e61b/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-5121b59/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-5121b59/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
 <div id="loading"><div class="spin"></div><div id="loadingText" data-t="loading">불러오는 중</div></div>
 <div id="stage"></div>
-<div id="title" data-t="title">이름 미정</div>
 <div id="clock"></div>
-<div id="hint" data-t="hint">땅을 톡 하면 그 자리에 비 · 마을을 누르면 마을 이야기</div>
 <div id="story" hidden>
   <button id="storyClose" aria-label="닫기" data-t-label="close">×</button>
   <div id="storyName"></div>
@@ -93,17 +110,27 @@
   <div id="storyFacts"></div>
   <ol id="storyLog"></ol>
 </div>
-<div id="tools">
-  <span id="touches" title="손길: 10년에 하나씩 차올라요" data-t-title="touches"></span>
-  <button data-tool="rain" class="on" data-t="rain">비</button>
+<div id="tags"></div>
+<div id="toasts"></div>
+<div id="dock">
+  <div id="speed" class="pill">
+    <button data-speed="0" aria-label="멈춤" data-t-label="pause">❚❚</button>
+    <button data-speed="1" class="on" aria-label="보통" data-t-label="normal">▶</button>
+    <button data-speed="3" aria-label="빠르게" data-t-label="fast">▶▶</button>
+  </div>
+  <button id="rainBtn" class="pill" title="손길: 10년에 하나씩 차올라요" data-t-title="touches"><span class="ico">☂</span><span data-t="rain">비</span><span id="touches"></span></button>
+  <button id="menuBtn" class="pill" aria-label="메뉴" data-t-label="menu">⋯</button>
 </div>
-<div id="bar">
-  <button id="look">시뮬레이션</button>
-  <button id="fast" data-t="fast">빠르게</button>
-  <button id="regen" data-t="regen">새 지형</button>
-  <button id="climate">온대</button>
-  <button id="lang" class="small" data-t="lang">EN</button>
+<div id="menu" hidden>
+  <div class="row"><div class="label" data-t="climateLabel">기후</div>
+    <div class="seg" id="climateSeg"><button data-climate="dry" data-t="dry">건조</button><button data-climate="temperate" data-t="temperate">온대</button><button data-climate="wet" data-t="wet">습윤</button></div></div>
+  <div class="row"><div class="label" data-t="lookLabel">보기</div>
+    <div class="seg" id="lookSeg"><button data-look="natural" data-t="natural">자연</button><button data-look="sim" data-t="simLook">시뮬레이션</button></div></div>
+  <div class="row"><div class="label" data-t="langLabel">언어</div>
+    <div class="seg" id="langSeg"><button data-lang="ko">한국어</button><button data-lang="en">English</button></div></div>
+  <button class="wide" id="resetView" data-t="resetView">처음 시점으로</button>
+  <button class="wide warn" id="regen" data-t="regen">새 지형</button>
 </div>
-<script type="module" src="./mg-7d4e61b/src/main.js"></script>
+<script type="module" src="./mg-5121b59/src/main.js"></script>
 </body>
 </html>

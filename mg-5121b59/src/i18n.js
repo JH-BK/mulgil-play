@@ -4,7 +4,15 @@ export const TEXT = {
   ko: {
     title: '이름 미정', pageTitle: '이름 미정',
     description: '산맥 위에 물이 흐르고 마을이 자라는 시뮬레이션',
-    hint: '땅을 톡 하면 그 자리에 비 · 마을을 누르면 마을 이야기',
+    pause: '멈춤', normal: '보통', menu: '메뉴', climateLabel: '기후', lookLabel: '보기', langLabel: '언어',
+    dry: '건조', temperate: '온대', wet: '습윤', natural: '자연', simLook: '시뮬레이션', resetView: '처음 시점으로',
+    regenSure: '한 번 더 누르면 새 지형',
+    notice: {
+      found: (n) => `${n} 마을이 생겼어요`, flood: (n) => `${n}에 홍수`, ruin: (n) => `${n}: 사람들이 모두 떠남`,
+      damBreak: (n) => `${n}: 보가 터짐`, hall: (n) => `${n}: 회관을 지음`, harbor: (n) => `${n}: 부두를 놓음`,
+      mill: (n) => `${n}: 물레방아를 세움`, palisade: (n) => `${n}: 목책을 두름`, granary: (n) => `${n}: 곳간을 지음`,
+      tower: (n) => `${n}: 탑을 올려 고을이 됨`,
+    },
     stone: '돌', rain: '비', tree: '나무', spring: '샘',
     climateName: { dry: '기후: 건조', temperate: '기후: 온대', wet: '기후: 습윤' },
     fast: '빠르게', regen: '새 지형', toSim: '시뮬레이션', toNatural: '자연', lang: 'EN',
@@ -26,7 +34,15 @@ export const TEXT = {
   en: {
     title: 'Untitled', pageTitle: 'Untitled',
     description: 'Water runs down a mountain range and villages grow along it',
-    hint: 'Tap the ground to call rain there · tap a village for its story',
+    pause: 'Pause', normal: 'Normal', menu: 'Menu', climateLabel: 'Climate', lookLabel: 'Look', langLabel: 'Language',
+    dry: 'Dry', temperate: 'Temperate', wet: 'Wet', natural: 'Natural', simLook: 'Simulation', resetView: 'Reset view',
+    regenSure: 'Press again for new land',
+    notice: {
+      found: (n) => `${n} was founded`, flood: (n) => `Flood at ${n}`, ruin: (n) => `${n} was abandoned`,
+      damBreak: (n) => `${n}: the dam burst`, hall: (n) => `${n} built a hall`, harbor: (n) => `${n} built a jetty`,
+      mill: (n) => `${n} built a watermill`, palisade: (n) => `${n} put up a palisade`, granary: (n) => `${n} built a granary`,
+      tower: (n) => `${n} raised a tower: a town now`,
+    },
     stone: 'Stone', rain: 'Rain', tree: 'Tree', spring: 'Spring',
     climateName: { dry: 'Climate: dry', temperate: 'Climate: temperate', wet: 'Climate: wet' },
     fast: 'Faster', regen: 'New land', toSim: 'Simulation', toNatural: 'Natural', lang: '한',

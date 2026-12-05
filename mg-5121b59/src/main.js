@@ -2018,6 +2018,7 @@ function useSnapshot(m) {
   readWeather(m.clouds);
   drawVillages(m.villages);
   villageList = m.villages;
+  if (m.events && m.events.length) notify(m.events);
   // ?pick opens the story of the largest village once there is one (for screenshots)
   if (params.has('pick') && !picked && !storyKey && villageList.length) {
     const want = +params.get('pick');   // ?pick=3: that village (by id); ?pick alone: the largest
@@ -2101,13 +2102,14 @@ function rebuildSprings(list, stones = []) {
 
 // ---- UI ----
 const ui = {
-  fast: document.getElementById('fast'),
   regen: document.getElementById('regen'),
-  climate: document.getElementById('climate'),
   clock: document.getElementById('clock'),
   touches: document.getElementById('touches'),
-  look: document.getElementById('look'),
-  hint: document.getElementById('hint'),
+  rain: document.getElementById('rainBtn'),
+  menuBtn: document.getElementById('menuBtn'),
+  menu: document.getElementById('menu'),
+  toasts: document.getElementById('toasts'),
+  tags: document.getElementById('tags'),
 };
 // ---- village stories: tap a village to read its story ----
 let villageList = [];   // latest [id, x, y, pop, ruin] from the worker
@@ -2178,13 +2180,99 @@ function villageAt(cx, cy) {
   return best;
 }
 
-// ---- light touches: pick a tool, then tap the ground ----
-let tool = 'rain';   // the one touch left: call rain (stone, trees and springs were taken out)
-const toolButtons = [...document.querySelectorAll('#tools button')];
-for (const b of toolButtons) b.onclick = () => {
-  tool = b.dataset.tool;
-  toolButtons.forEach((o) => o.classList.toggle('on', o === b));
-};
+// ---- picking a village: its story, the camera flown to it ----
+function pickVillage(id) {
+  picked = id; storyKey = '';
+  worker.postMessage({ type: 'select', id });
+  
+  closeMenu();
+}
+// a short glide of the camera to look at a spot (cells), keeping the angle, a little closer
+let flight = null;
+function flyTo(x, y) {
+  const to = new THREE.Vector3(x - C, groundH[Math.round(y) * N + Math.round(x)], y - C);
+  const off = camera.position.clone().sub(controls.target);
+  off.setLength(Math.min(off.length(), N * 0.55));
+  flight = { t0: performance.now(), fromT: controls.target.clone(), toT: to, fromP: camera.position.clone(), toP: to.clone().add(off) };
+}
+function stepFlight(now) {
+  if (!flight) return;
+  const f = Math.min(1, (now - flight.t0) / 900), e = f * f * (3 - 2 * f);
+  controls.target.lerpVectors(flight.fromT, flight.toT, e);
+  camera.position.lerpVectors(flight.fromP, flight.toP, e);
+  if (f >= 1) flight = null;
+}
+
+// ---- notices: a line at the top when something happens; a tap goes there ----
+const NOTICE = new Set(['found', 'flood', 'ruin', 'damBreak', 'hall', 'harbor', 'mill', 'palisade', 'granary', 'tower']);
+function notify(events) {
+  for (const e of events) {
+    if (!NOTICE.has(e.kind)) continue;
+    const v = villageList.find((u) => u[0] === e.id);
+    const name = v ? (lang === 'en' ? v[10] : v[9]) : '';
+    if (!name || ui.toasts.children.length >= 3) continue;   // a few at a time, not a flood of them
+    const el = document.createElement('div');
+    el.className = 'toast';
+    const b = document.createElement('b');
+    b.textContent = T.year(e.year);
+    el.append(b, T.notice[e.kind](name));
+    el.onclick = () => { if (v) { flyTo(v[1], v[2]); pickVillage(e.id); } el.remove(); };
+    ui.toasts.append(el);
+    setTimeout(() => el.classList.add('out'), 5000);
+    setTimeout(() => el.remove(), 5600);
+  }
+}
+
+// ---- name tags over the villages when the camera is close enough to see them ----
+const tagEls = new Map();
+function updateTags() {
+  const close = camera.position.distanceTo(controls.target) < N * 0.95;
+  const seen = new Set();
+  if (close && look === 'natural') {
+    const r = renderer.domElement.getBoundingClientRect(), v3 = new THREE.Vector3();
+    for (const v of villageList) {
+      const [id, x, y, pop, ruin] = v;
+      if (ruin) continue;
+      v3.set(x - C, groundH[y * N + x] + 1.2 * N / 192, y - C).project(camera);
+      if (v3.z > 1 || Math.abs(v3.x) > 1.05 || Math.abs(v3.y) > 1.05) continue;
+      let el = tagEls.get(id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'tag';
+        el.onclick = () => { flyTo(x, y); pickVillage(id); };
+        ui.tags.append(el);
+        tagEls.set(id, el);
+      }
+      const label = (lang === 'en' ? v[10] : v[9]) || '';
+      const text = `${label}<small>${pop}</small>`;
+      if (el.dataset.text !== text) { el.innerHTML = text; el.dataset.text = text; }
+      el.style.left = `${r.left + (v3.x + 1) / 2 * r.width}px`;
+      el.style.top = `${r.top + (1 - v3.y) / 2 * r.height}px`;
+      el.style.display = id === picked ? 'none' : '';
+      seen.add(id);
+    }
+  }
+  for (const [id, el] of tagEls) if (!seen.has(id)) { el.remove(); tagEls.delete(id); }
+}
+
+// ---- keys (computer): space pauses, F runs faster, R calls rain, Esc closes ----
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { setSpeed(speed === 0 ? 1 : 0); e.preventDefault(); }
+  else if (e.key === 'f' || e.key === 'F') setSpeed(speed === 3 ? 1 : 3);
+  else if (e.key === 'r' || e.key === 'R') armRain(!rainArmed);
+  else if (e.key === 'Escape') { armRain(false); closeMenu(); closeStory(); }
+});
+
+// ---- the light touch: call rain. Press the rain button, then tap the ground (a tap on the
+// ground alone does nothing, so looking round does not spend a touch by mistake). ----
+const tool = 'rain';   // the one touch left (stone, trees and springs were taken out)
+let rainArmed = false;
+function armRain(on) {
+  rainArmed = on;
+  ui.rain.classList.toggle('on', on);
+  renderer.domElement.style.cursor = on ? 'crosshair' : '';
+}
+ui.rain.onclick = () => { armRain(!rainArmed); closeMenu(); };
 function showTouches(t) {
   const full = Math.floor(t + 1e-6);
   ui.touches.textContent = '●'.repeat(full) + '○'.repeat(Math.max(0, 3 - full));
@@ -2227,10 +2315,10 @@ function applyLook(name) {
   cloudVolumes.visible = rainShafts.visible = !!L.day;
   cloudGroup.children.forEach((m) => m.material.color.setHex(L.cloud[0]));
   document.body.dataset.look = name;
-  ui.look.textContent = T[L.label];
+  for (const b of document.querySelectorAll('#lookSeg button')) b.classList.toggle('on', b.dataset.look === name);
   try { localStorage.setItem('look', name); } catch {}
 }
-ui.look.onclick = () => applyLook(looks[look].other);
+for (const b of document.querySelectorAll('#lookSeg button')) b.onclick = () => applyLook(b.dataset.look);
 
 // ---- language ----
 function applyLang(l) {
@@ -2241,18 +2329,39 @@ function applyLang(l) {
   for (const el of document.querySelectorAll('[data-t]')) el.textContent = T[el.dataset.t];
   for (const el of document.querySelectorAll('[data-t-title]')) el.title = T[el.dataset.tTitle];
   for (const el of document.querySelectorAll('[data-t-label]')) el.setAttribute('aria-label', T[el.dataset.tLabel]);
-  ui.look.textContent = T[looks[look].label];
+  for (const b of document.querySelectorAll('#langSeg button')) b.classList.toggle('on', b.dataset.lang === l);
   try { showClimate(); } catch {}   // (before the climate is set up at start, the button is labelled then)
   storyKey = '';                    // redraw an open story in the new language
   try { localStorage.setItem('lang', l); } catch {}
 }
-document.getElementById('lang').onclick = () => applyLang(lang === 'ko' ? 'en' : 'ko');
+for (const b of document.querySelectorAll('#langSeg button')) b.onclick = () => applyLang(b.dataset.lang);
 
-ui.fast.onclick = () => {
-  ui.fast.classList.toggle('on');
-  worker.postMessage({ type: 'fast', on: ui.fast.classList.contains('on') });
-};
+// ---- speed: paused, normal, three times as fast (the weather keeps the same pace) ----
+let speed = 1;
+function setSpeed(v) {
+  speed = v;
+  for (const b of document.querySelectorAll('#speed button')) b.classList.toggle('on', +b.dataset.speed === v);
+  worker.postMessage({ type: 'pause', on: v === 0 });
+  if (v) worker.postMessage({ type: 'fast', on: v === 3 });
+}
+for (const b of document.querySelectorAll('#speed button')) b.onclick = () => setSpeed(+b.dataset.speed);
+
+// ---- the menu ----
+function closeMenu() { ui.menu.hidden = true; ui.menuBtn.classList.remove('on'); }
+ui.menuBtn.onclick = () => { ui.menu.hidden = !ui.menu.hidden; ui.menuBtn.classList.toggle('on', !ui.menu.hidden); };
+document.getElementById('resetView').onclick = () => { frameCamera(); closeMenu(); };
+let regenAt = 0;
 ui.regen.onclick = () => {
+  // a new map throws this one away: the first press asks, a second within three seconds does it
+  if (performance.now() - regenAt > 3000) {
+    regenAt = performance.now();
+    ui.regen.textContent = T.regenSure;
+    setTimeout(() => { ui.regen.textContent = T.regen; }, 3000);
+    return;
+  }
+  regenAt = 0;
+  ui.regen.textContent = T.regen;
+  closeMenu(); closeStory();
   // a new map: the loading screen again until its first whole picture is up
   haveGround = false; haveWater = false; readyFrames = 0;
   loadingText.textContent = T.loading;
@@ -2310,8 +2419,9 @@ function groundHit(ray) {
 function tapAt(cx, cy) {
   // a tap on a village opens its story; with a story open, a tap elsewhere just closes it
   const v = villageAt(cx, cy);
-  if (v) { picked = v; storyKey = ''; worker.postMessage({ type: 'select', id: v }); ui.hint.classList.add('gone'); return; }
+  if (v) { pickVillage(v); return; }
   if (picked) { closeStory(); return; }
+  if (!rainArmed) { closeMenu(); return; }
   const r = renderer.domElement.getBoundingClientRect();
   const p = new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
   raycaster.setFromCamera(p, camera);
@@ -2320,7 +2430,8 @@ function tapAt(cx, cy) {
   const x = Math.round(hit.x + C), y = Math.round(hit.z + C);
   if (x < 2 || y < 2 || x > N - 3 || y > N - 3) return;
   worker.postMessage({ type: 'touch', tool, x, y });
-  ui.hint.classList.add('gone');
+  armRain(false);
+  
 }
 
 function resize() {
@@ -2366,12 +2477,11 @@ const CLIMATES = { dry: 0.55, temperate: 1, wet: 1.65 };
 let climateName = params.get('climate') || (() => { try { return localStorage.getItem('climate'); } catch { return null; } })() || 'temperate';
 if (!CLIMATES[climateName]) climateName = 'temperate';
 function showClimate() {
-  ui.climate.textContent = T.climateName[climateName];
+  for (const b of document.querySelectorAll('#climateSeg button')) b.classList.toggle('on', b.dataset.climate === climateName);
   naturalTerrainMat.uniforms.uDry.value = climateName === 'dry' ? 1 : 0;
 }
-ui.climate.onclick = () => {
-  const order = ['temperate', 'dry', 'wet'];
-  climateName = order[(order.indexOf(climateName) + 1) % order.length];
+for (const b of document.querySelectorAll('#climateSeg button')) b.onclick = () => {
+  climateName = b.dataset.climate;
   try { localStorage.setItem('climate', climateName); } catch {}
   showClimate();
   worker.postMessage({ type: 'climate', scale: CLIMATES[climateName] });
@@ -2380,7 +2490,7 @@ showClimate();
 worker.postMessage({ type: 'init', N, seed, years: +(params.get('years') || 0), perf: params.has('perf'), noSimd: params.has('nosimd'), climate: CLIMATES[climateName] });   // ?nosimd: the build for browsers without SIMD
 if (params.has('demo')) {
   worker.postMessage({ type: 'demo', count: +params.get('demo') || 3 });
-  ui.hint.classList.add('gone');
+  
 }
 
 // ?perf logs frames per second and simulated years per minute to the console.
@@ -2395,7 +2505,7 @@ let haveGround = false, haveWater = false, readyFrames = 0;
 renderer.setAnimationLoop((now) => {
   const t0 = performance.now();
   // the weather keeps pace with the game: three times as fast when it runs faster
-  if (look === 'natural') stepWeather(Math.min(0.1, lastNow ? (now - lastNow) / 1000 : 0) * (ui.fast.classList.contains('on') ? 3 : 1));
+  if (look === 'natural') stepWeather(Math.min(0.1, lastNow ? (now - lastNow) / 1000 : 0) * speed);
   lastNow = now;
   if (pending) { const m = pending; pending = null; useSnapshot(m); }
   const t1 = performance.now();
@@ -2408,7 +2518,9 @@ renderer.setAnimationLoop((now) => {
   springGroup.children.forEach((m) => {
     if (m.userData.pulse) { m.scale.setScalar(pulse); m.material.opacity = 1.3 - pulse * 0.7; }
   });
+  stepFlight(now);
   controls.update();
+  updateTags();
   // haze starts a little behind the middle of the map and thickens toward the far edge,
   // however close or far the camera is
   const camDist = camera.position.distanceTo(controls.target);
