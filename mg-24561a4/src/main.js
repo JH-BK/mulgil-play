@@ -282,11 +282,12 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
     ...gridUniforms, uMaxH: { value: TOP }, uSnow: { value: 0.8 }, uLight: { value: LIGHT }, uSky: { value: SKY },
     uFog: { value: new THREE.Vector2(N * 1.1, N * 3.2) }, uScale: { value: 192 / N },
     tObjShadow: { value: null }, tRoad: { value: null }, ...cloudUniforms, uDry: { value: 0 },
+    tBank: { value: null },
   },
   vertexShader: TERRAIN_VS,
   fragmentShader: NOISE + CLOUD_FN + `
     uniform float uMaxH, uSnow, uScale, uN, uC, uDry; uniform vec3 uLight, uSky; uniform vec2 uFog;
-    uniform sampler2D tObjShadow, tRoad, tH, tRiver;
+    uniform sampler2D tObjShadow, tRoad, tH, tRiver, tBank;
     // the slope of the ground (uphill, rise per cell) at a world point, over four cells
     float hAt(vec2 g) { return texelFetch(tH, ivec2(clamp(g, vec2(0.0), vec2(uN - 1.0))), 0).r; }
     vec2 fieldSlope(vec2 xz) {
@@ -390,6 +391,26 @@ const naturalTerrainMat = new THREE.ShaderMaterial({
       float dam = smoothstep(1.3, 1.8, vWorks);
       col = mix(col, vec3(0.70, 0.72, 0.50), lev * 0.75);
       col = mix(col, vec3(0.62, 0.61, 0.58), dam * 0.9);
+      // banks a village keeps: a rim of stone (upland, coast) or of wattle and willow stakes along
+      // the river's edge, just outside the ribbon
+      vec4 bk = texture2D(tBank, (vXZ + uC) / (uN - 1.0));
+      float gd = max(bk.r, bk.g);
+      if (gd > 0.02) {
+        // the rim: just outside the ribbon's edge (within about a quarter of a cell of it); the
+        // band painted on the bank picture only says along which reaches
+        vec2 ruv = (vXZ + uC) / (uN - 1.0);
+        float o = 0.25 / (uN - 1.0);
+        float ra = texture2D(tRiver, ruv).a;
+        float rm = max(max(texture2D(tRiver, ruv + vec2(o, 0.0)).a, texture2D(tRiver, ruv - vec2(o, 0.0)).a),
+                       max(texture2D(tRiver, ruv + vec2(0.0, o)).a, texture2D(tRiver, ruv - vec2(0.0, o)).a));
+        rm = max(rm, max(max(texture2D(tRiver, ruv + vec2(o, o) * 0.7).a, texture2D(tRiver, ruv - vec2(o, o) * 0.7).a),
+                         max(texture2D(tRiver, ruv + vec2(o, -o) * 0.7).a, texture2D(tRiver, ruv - vec2(o, -o) * 0.7).a)));
+        float rim = smoothstep(0.3, 0.7, gd) * smoothstep(0.1, 0.45, rm) * (1.0 - smoothstep(0.3, 0.6, ra));
+        float st = bk.r / max(bk.r + bk.g, 0.001);
+        vec3 stone = vec3(0.63, 0.61, 0.57) * (0.78 + 0.4 * vnoise(vXZ * uScale * 55.0));
+        vec3 wattle = vec3(0.47, 0.37, 0.24) * (0.8 + 0.35 * vnoise(vec2(vXZ.x + vXZ.y, vXZ.x - vXZ.y) * uScale * 70.0));
+        col = mix(col, mix(wattle, stone, st), rim * 0.92);
+      }
       // a dirt track (see buildRoads): worn earth with a little grain
       float road = texture2D(tRoad, (vXZ + uC) / (uN - 1.0)).a;
       if (road > 0.01) {
@@ -502,12 +523,24 @@ const riverFreshCtx = riverFresh.getContext('2d'), riverAccCtx = riverAcc.getCon
 const riverTex = new THREE.CanvasTexture(riverAcc);
 riverTex.flipY = false;
 let riverFirst = true, riverTick = 0;
+// Banks a village keeps (the core marks their channel cells: 1 stone, 2 wattle; see useTerrain)
+// are painted as a band a little wider than the river along those reaches, red for stone, green
+// for wattle; the ground shows it just outside the ribbon. Repainted only when the reaches change.
+const bankKind = new Uint8Array(N * N);
+const bankCanvas = document.createElement('canvas');
+bankCanvas.width = bankCanvas.height = RIVER_S;
+const bankCtx = bankCanvas.getContext('2d');
+const bankTex = new THREE.CanvasTexture(bankCanvas);
+bankTex.flipY = false;
+bankTex.generateMipmaps = false;
+bankTex.minFilter = THREE.LinearFilter;
+let bankKey = '';
 function drawRivers(L) {
   const g = riverFreshCtx, S = RIVER_S, sc = S / (N - 1), k = N / 192;
   g.clearRect(0, 0, S, S);
   g.lineCap = 'round'; g.lineJoin = 'round';
   // segments are gathered by width (a dozen steps) and depth, and stroked a group at a time
-  const groups = new Map();
+  const groups = new Map(), banks = [];
   for (let p = 0; p < L.length;) {
     const n = L[p];
     let pts = [];
@@ -537,7 +570,9 @@ function drawRivers(L) {
       // after rain a river runs higher and wider for a while, and brown with mud when it is in
       // spate (the swell: its flow over the last weeks against its ten-year flow)
       const swell = (pts[i][3] + pts[i + 1][3]) / 2;
-      const w = Math.min(2.3, Math.max(0.3, 0.28 * Math.sqrt(q / 0.025))) * k * Math.min(1.6, Math.max(0.8, swell));   // cells
+      const w0 = Math.min(2.3, Math.max(0.3, 0.28 * Math.sqrt(q / 0.025))) * k, w = w0 * Math.min(1.6, Math.max(0.8, swell));   // cells
+      const bk = bankKind[Math.round(pts[i][1]) * N + Math.round(pts[i][0])];
+      if (bk) banks.push(bk, Math.round(pts[i][0] * 8) / 8, Math.round(pts[i][1] * 8) / 8, Math.round(pts[i + 1][0] * 8) / 8, Math.round(pts[i + 1][1] * 8) / 8, Math.round(w0 * 4) / 4);
       const wb = Math.round(w * sc * 2) / 2, db = Math.round(Math.sqrt(Math.min(q * swell, 0.5) / 0.5) * 8);
       const tb = Math.round(Math.min(1, Math.max(0, (swell - 1.3) / 0.9)) * 4);
       const key = wb * 1000 + db * 10 + tb;
@@ -552,6 +587,20 @@ function drawRivers(L) {
     g.beginPath();
     for (let i = 0; i < gr.seg.length; i += 4) { g.moveTo(gr.seg[i], gr.seg[i + 1]); g.lineTo(gr.seg[i + 2], gr.seg[i + 3]); }
     g.stroke();
+  }
+  const key = banks.join(',');
+  if (key !== bankKey) {
+    bankKey = key;
+    const b = bankCtx;
+    b.clearRect(0, 0, S, S);
+    b.lineCap = 'round'; b.lineJoin = 'round';
+    b.filter = 'blur(1px)';   // a soft edge: a hard one, magnified close up, shows the texture's pixels as steps
+    for (let i = 0; i < banks.length; i += 6) {
+      b.strokeStyle = banks[i] === 1 ? 'rgb(255,0,0)' : 'rgb(0,255,0)';
+      b.lineWidth = (banks[i + 5] + 1.0 * k) * sc;   // the river and a strip of bank either side
+      b.beginPath(); b.moveTo(banks[i + 1] * sc, banks[i + 2] * sc); b.lineTo(banks[i + 3] * sc, banks[i + 4] * sc); b.stroke();
+    }
+    bankTex.needsUpdate = true;
   }
   const a = riverAccCtx, f = riverFirst ? 1 : 0.15;
   riverFirst = false;
@@ -571,13 +620,20 @@ if (RIVER_LINES) {
   naturalTerrainMat.uniforms.tVis = { value: tex.lake };
   naturalWaterMat.uniforms.tRiver = { value: riverTex };
   naturalTerrainMat.uniforms.tRiver = { value: riverTex };
-} else naturalTerrainMat.uniforms.tRiver = { value: blankTex };
+  naturalTerrainMat.uniforms.tBank.value = bankTex;
+} else { naturalTerrainMat.uniforms.tRiver = { value: blankTex }; naturalTerrainMat.uniforms.tBank.value = blankTex; }
 
 // ?debug: window.__water() measures the running water as the screen draws it (both ways, on a
 // 512 x 512 raster of the map, standing water left out): how many separate pieces, how many tiny
 // ones, how many pixels, and the share of pixels that changed since the last call.
 if (params.has('debug')) {
   window.__villages = () => villageList.map((v) => v.slice());
+  // look straight down at a cell from a height (for close-up checks)
+  window.__look = (x, y, h) => {
+    const t = new THREE.Vector3(x - C, groundH[Math.round(y) * N + Math.round(x)], y - C);
+    controls.target.copy(t); camera.position.set(t.x, t.y + h, t.z + h * 0.35); controls.update();
+  };
+  window.__guard = () => { const out = []; for (let i = 0; i < bankKind.length; i++) if (bankKind[i]) out.push([i % N, Math.floor(i / N), bankKind[i]]); return out; };
   window.__roofs = () => [...houseCache.values()].map((c) => c.homes.slice(0, 4).map((h) => [h.region, h.style, h.kind || '']));
   let prev = null;
   window.__water = () => {
@@ -2000,7 +2056,11 @@ function useTerrain(t) {
   haveGround = true;
   groundH = t.H; groundD = t.D; groundSafe = t.safe;
   buildSkirt(t.H);
-  setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T); setGrid(tex.works, t.works);
+  setGrid(tex.H, t.H); setGrid(tex.D, t.D); setGrid(tex.F, t.F); setGrid(tex.T, t.T);
+  // faced banks (works 3 stone, 4 wattle) go to their own pictures; works keeps levees and weirs
+  const wk = t.works.slice();
+  for (let i = 0; i < wk.length; i++) { bankKind[i] = wk[i] >= 3 ? wk[i] - 2 : 0; if (wk[i] >= 3) wk[i] = 0; }
+  setGrid(tex.works, wk);
 }
 
 function useSnapshot(m) {
@@ -2204,7 +2264,7 @@ function stepFlight(now) {
 }
 
 // ---- notices: a line at the top when something happens; a tap goes there ----
-const NOTICE = new Set(['found', 'flood', 'ruin', 'damBreak', 'hall', 'harbor', 'mill', 'palisade', 'granary', 'tower']);
+const NOTICE = new Set(['found', 'flood', 'ruin', 'damBreak', 'hall', 'harbor', 'mill', 'palisade', 'granary', 'tower', 'levee', 'leveeUp', 'guardStone', 'guardWattle']);
 function notify(events) {
   for (const e of events) {
     if (!NOTICE.has(e.kind)) continue;

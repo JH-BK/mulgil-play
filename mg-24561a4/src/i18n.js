@@ -12,6 +12,8 @@ export const TEXT = {
       damBreak: (n) => `${n}: 보가 터짐`, hall: (n) => `${n}: 회관을 지음`, harbor: (n) => `${n}: 부두를 놓음`,
       mill: (n) => `${n}: 물레방아를 세움`, palisade: (n) => `${n}: 목책을 두름`, granary: (n) => `${n}: 곳간을 지음`,
       tower: (n) => `${n}: 탑을 올려 고을이 됨`,
+      levee: (n) => `${n}: 강가에 둑을 쌓음`, leveeUp: (n) => `${n}: 둑을 더 높임`,
+      guardStone: (n) => `${n}: 강둑에 돌을 쌓음`, guardWattle: (n) => `${n}: 강둑에 버들 말뚝을 박음`,
     },
     stone: '돌', rain: '비', tree: '나무', spring: '샘',
     climateName: { dry: '기후: 건조', temperate: '기후: 온대', wet: '기후: 습윤' },
@@ -42,6 +44,8 @@ export const TEXT = {
       damBreak: (n) => `${n}: the dam burst`, hall: (n) => `${n} built a hall`, harbor: (n) => `${n} built a jetty`,
       mill: (n) => `${n} built a watermill`, palisade: (n) => `${n} put up a palisade`, granary: (n) => `${n} built a granary`,
       tower: (n) => `${n} raised a tower: a town now`,
+      levee: (n) => `${n} built a levee`, leveeUp: (n) => `${n} raised its levee`,
+      guardStone: (n) => `${n} faced its riverbank with stone`, guardWattle: (n) => `${n} staked its riverbank with willow`,
     },
     stone: 'Stone', rain: 'Rain', tree: 'Tree', spring: 'Spring',
     climateName: { dry: 'Climate: dry', temperate: 'Climate: temperate', wet: 'Climate: wet' },
@@ -87,6 +91,9 @@ export function storyLine(lang, e) {
       case 'ruin': return 'Everyone left';
       case 'moved': return 'The water took its ground; it moved to drier land';
       case 'levee': return 'Built a levee along the river';
+      case 'leveeUp': return 'The water came over the levee; raised it higher';
+      case 'guardStone': return 'Faced its riverbank with stone to hold the river';
+      case 'guardWattle': return 'Staked its riverbank with wattle and willow to hold the river';
       case 'weir': return 'Dammed a stream for a pond';
       case 'hall': return 'Built a meeting hall on the square';
       case 'harbor': return 'Built a jetty; boats went out';
@@ -112,6 +119,9 @@ export function storyLine(lang, e) {
     case 'ruin': return '사람들이 모두 떠남';
     case 'moved': return '물에 잠겨 마른 땅으로 옮김';
     case 'levee': return '강가에 둑을 쌓음';
+    case 'leveeUp': return '물이 둑을 넘어 둑을 더 높임';
+    case 'guardStone': return '강둑에 돌을 쌓아 물길을 붙잡음';
+    case 'guardWattle': return '강둑에 버들 말뚝과 섶을 엮어 물길을 붙잡음';
     case 'weir': return '개울을 막아 보를 만듦';
     case 'hall': return '마당에 회관을 지음';
     case 'harbor': return '부두를 놓고 배를 띄움';
