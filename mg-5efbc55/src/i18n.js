@@ -2,7 +2,7 @@
 // Korean, otherwise English) unless ?lang=ko|en is given or the player has switched it.
 export const TEXT = {
   ko: {
-    title: '이름 미정', pageTitle: '이름 미정',
+    title: '힌터랜드', pageTitle: 'Hinterland · 힌터랜드',
     description: '산맥 위에 물이 흐르고 마을이 자라는 시뮬레이션',
     pause: '멈춤', normal: '보통', menu: '메뉴', climateLabel: '기후', lookLabel: '보기', langLabel: '언어',
     dry: '건조', temperate: '온대', wet: '습윤', natural: '자연', simLook: '시뮬레이션', resetView: '처음 시점으로',
@@ -45,7 +45,7 @@ export const TEXT = {
     year: (y) => `${y}년`,
   },
   en: {
-    title: 'Untitled', pageTitle: 'Untitled',
+    title: 'Hinterland', pageTitle: 'Hinterland',
     description: 'Water runs down a mountain range and villages grow along it',
     pause: 'Pause', normal: 'Normal', menu: 'Menu', climateLabel: 'Climate', lookLabel: 'Look', langLabel: 'Language',
     dry: 'Dry', temperate: 'Temperate', wet: 'Wet', natural: 'Natural', simLook: 'Simulation', resetView: 'Reset view',
