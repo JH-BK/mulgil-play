@@ -6,6 +6,17 @@
 <title>Hinterland</title>
 <meta name="description" content="Hinterland · 산맥 위로 비가 내려 강이 생기고, 강을 따라 마을이 자라는 시뮬레이션">
 <meta name="theme-color" content="#b8d3e3">
+<!-- link previews (the card is made in the catalog repo: jh-bk.github.io tools/make_posters.mjs) and visit counts without cookies -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="JH-BK Games">
+<meta property="og:title" content="Hinterland (작업 중)">
+<meta property="og:description" content="산맥 위로 비가 내려 강이 생기고, 강을 따라 마을이 자라는 모습을 수백 년에 걸쳐 지켜보는 시뮬레이션. 아직 만드는 중인 게임.">
+<meta property="og:url" content="https://jh-bk.github.io/mulgil-play/">
+<meta property="og:image" content="https://jh-bk.github.io/posters/og-mulgil.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<script data-goatcounter="https://jh-bk.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
 <style>
   html, body { margin: 0; height: 100%; background: #040a18; overflow: hidden; touch-action: none;
     font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; color: #cfe6ff; }
@@ -112,7 +123,7 @@
   body.clean #clock { display: none; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./mg-4783f7e/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-4783f7e/vendor/OrbitControls.js" } }
+{ "imports": { "three": "./mg-bcd85e4/vendor/three.module.js", "three/addons/controls/OrbitControls.js": "./mg-bcd85e4/vendor/OrbitControls.js" } }
 </script>
 </head>
 <body>
@@ -158,6 +169,6 @@
   <button class="wide" id="resetView" data-t="resetView">처음 시점으로</button>
   <button class="wide warn" id="regen" data-t="regen">새 지형</button>
 </div>
-<script type="module" src="./mg-4783f7e/src/main.js"></script>
+<script type="module" src="./mg-bcd85e4/src/main.js"></script>
 </body>
 </html>
